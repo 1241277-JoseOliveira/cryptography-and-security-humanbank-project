@@ -1,0 +1,47 @@
+package com.humanchain.demo;
+
+import com.humanchain.chain.Blockchain;
+import org.junit.jupiter.api.Test;
+
+import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
+import java.io.PrintStream;
+import java.io.StringReader;
+import java.nio.charset.StandardCharsets;
+
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class ExplorerCLITest {
+
+    @Test
+    void explorerSupportsListingStatsValidationProofAndBenchmark() throws Exception {
+        Blockchain chain = new Blockchain(1);
+        String script = String.join("\n",
+                "add alice-commitment",
+                "mine",
+                "list",
+                "stats",
+                "validate",
+                "proof alice-commitment",
+                "benchmark 2",
+                "demo-issuer",
+                "exit") + "\n";
+
+        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        ExplorerCLI cli = new ExplorerCLI(
+                chain,
+                new BufferedReader(new StringReader(script)),
+                new PrintStream(baos, true, StandardCharsets.UTF_8));
+        cli.run();
+
+        String output = baos.toString(StandardCharsets.UTF_8);
+        assertTrue(output.contains("Block #0"));
+        assertTrue(output.contains("Block #1"));
+        assertTrue(output.contains("Registered humans:   1"));
+        assertTrue(output.contains("VALID: Valid Chain"));
+        assertTrue(output.contains("Verified solely with Merkle root: true"));
+        assertTrue(output.contains("difficulty=2"));
+        assertTrue(output.contains("Ana credential verified by application:   true"));
+    }
+}
+

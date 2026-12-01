@@ -2,6 +2,8 @@ package com.humanchain.chain;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
+import java.util.Optional;
 
 public class Blockchain {
 
@@ -91,6 +93,43 @@ public class Blockchain {
 
     public int getDifficulty() {
         return difficulty;
+    }
+
+    public List<Block> getBlocks() {
+        return List.copyOf(chain);
+    }
+
+    public int pendingCount() {
+        return pending.size();
+    }
+
+    /**
+     * Generates a logarithmic Merkle inclusion proof for a committed entry without exposing siblings' raw data.
+     */
+    public Optional<MerkleInclusionProof> generateInclusionProof(String commitment) {
+        Objects.requireNonNull(commitment, "commitment");
+        for (Block block : chain) {
+            int idx = block.getCommitments().indexOf(commitment);
+            if (idx >= 0) {
+                List<MerkleStep> steps = MerkleTree.generateProof(block.getCommitments(), idx);
+                return Optional.of(new MerkleInclusionProof(block.getIndex(), block.getMerkleRoot(), steps));
+            }
+        }
+        return Optional.empty();
+    }
+
+    /**
+     * Verifies an inclusion proof against the published Merkle root of the referenced block in this chain.
+     */
+    public boolean verifyInclusionProof(String commitment, MerkleInclusionProof proof) {
+        if (commitment == null || proof == null || proof.blockIndex() >= chain.size()) {
+            return false;
+        }
+        Block block = chain.get(proof.blockIndex());
+        if (!block.getMerkleRoot().equals(proof.merkleRoot())) {
+            return false;
+        }
+        return MerkleTree.verifyProof(commitment, proof.steps(), proof.merkleRoot());
     }
 
     List<Block> blocksForTesting() {
