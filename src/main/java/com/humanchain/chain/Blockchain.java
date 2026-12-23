@@ -1,9 +1,16 @@
 package com.humanchain.chain;
 
+import com.humanchain.issuer.CredentialVerifier;
+import com.humanchain.issuer.RsaPublicKey;
+import com.humanchain.issuer.SignedCredential;
+import com.humanchain.util.Hashing;
+
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 
 public class Blockchain {
 
@@ -12,21 +19,87 @@ public class Blockchain {
 
     private final List<Block> chain = new ArrayList<>();
     private final List<String> pending = new ArrayList<>();
+    private final Set<String> registeredCommitments = new HashSet<>();
     private final int difficulty;
+    private final RsaPublicKey trustedIssuerPublicKey;
 
     public Blockchain(int difficulty) {
+        this(difficulty, null);
+    }
+
+    /**
+     * Creates a blockchain that requires a valid signature from {@code trustedIssuerPublicKey}
+     * for every registered commitment (US-12).
+     */
+    public Blockchain(int difficulty, RsaPublicKey trustedIssuerPublicKey) {
         if (difficulty < 0) {
             throw new IllegalArgumentException("The difficulty can't be negative.");
         }
         this.difficulty = difficulty;
+        this.trustedIssuerPublicKey = trustedIssuerPublicKey;
 
         Block genesis = new Block(0, GENESIS_TIMESTAMP, GENESIS_PREVIOUS_HASH, List.of());
         ProofOfWork.mine(genesis, difficulty);
         chain.add(genesis);
     }
 
+    /**
+     * Low-level helper used by Epic A tests and standalone blockchain explorer mode.
+     * When a trusted issuer public key is configured, callers must use
+     * {@link #registerCommitment(String, SignedCredential)} instead.
+     */
     public void addCommitment(String commitment) {
+        if (trustedIssuerPublicKey != null) {
+            throw new IllegalStateException(
+                    "Trusted issuer is configured; use registerCommitment(commitment, credential).");
+        }
+        if (commitment == null || commitment.isBlank()) {
+            throw new IllegalArgumentException("Commitment cannot be null or blank.");
+        }
+        if (!registeredCommitments.add(commitment)) {
+            throw new DuplicateCommitmentException("Commitment is already registered: " + commitment);
+        }
         pending.add(commitment);
+    }
+
+    /**
+     * Registers a commitment accompanied by a valid blind-signed credential issued for that exact
+     * commitment by the configured trusted issuer (US-12). Rejects invalid signatures, mismatched
+     * payloads, credentials from untrusted issuers, and duplicate commitments (pending or mined).
+     */
+    public void registerCommitment(String commitment, SignedCredential credential) {
+        if (trustedIssuerPublicKey == null) {
+            throw new IllegalStateException(
+                    "No trusted issuer public key configured on this blockchain.");
+        }
+        if (commitment == null || commitment.isBlank()) {
+            throw new InvalidCredentialException("Commitment cannot be null or blank.");
+        }
+        if (credential == null) {
+            throw new InvalidCredentialException(
+                    "A signed credential is required to register a commitment.");
+        }
+        if (!Hashing.constantTimeEquals(commitment, credential.payload())) {
+            throw new InvalidCredentialException(
+                    "Credential payload does not match the submitted commitment.");
+        }
+        if (!CredentialVerifier.verify(credential, trustedIssuerPublicKey)) {
+            throw new InvalidCredentialException(
+                    "Credential signature is invalid or from an untrusted issuer.");
+        }
+        if (!registeredCommitments.add(commitment)) {
+            throw new DuplicateCommitmentException(
+                    "Commitment is already registered on the blockchain.");
+        }
+        pending.add(commitment);
+    }
+
+    public boolean containsCommitment(String commitment) {
+        return commitment != null && registeredCommitments.contains(commitment);
+    }
+
+    public Optional<RsaPublicKey> getTrustedIssuerPublicKey() {
+        return Optional.ofNullable(trustedIssuerPublicKey);
     }
 
     public Block mineBlock() {

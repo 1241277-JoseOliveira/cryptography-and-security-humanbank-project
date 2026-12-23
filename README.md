@@ -2,7 +2,7 @@
 
 **HumanChain** — Registo de prova de personalidade (*proof of personhood*) com preservação de privacidade sobre uma blockchain (UC de *Cryptography and Security*).
 
-## Arquitetura Atual (Épico A + Épico B)
+## Arquitetura Atual (Épico A + Épico B + Épico C + Épico D)
 
 - `com.humanchain.util`
   - `Hashing`: SHA-256 (`MessageDigest`), conversão hexadecimal e comparação em tempo constante (`MessageDigest.isEqual`).
@@ -16,6 +16,15 @@
   - `CredentialIssuer`: valida o documento fictício, impede dupla emissão por pessoa e assina cegamente.
   - `RsaBlindSignature`: assinatura cega RSA (Chaum).
   - `SignedCredential`, `CredentialVerifier`: verificação pela aplicação de que a credencial foi assinada pelo emissor esperado.
+- `com.humanchain.wallet` (**Épico C**)
+  - `UserWallet`: geração local de segredo aleatório de 256 bits (`SecureRandom`), cálculo do compromisso `H(segredo)` com separação de domínio (`humanchain:commitment:v1:`), pedido/receção de assinatura cega ligada ao compromisso, registo na blockchain e destruição do segredo em memória (`destroy()`).
+  - `WalletStorage`, `WalletStorageException`: cifragem e decifragem da carteira em ficheiro com `PBKDF2WithHmacSHA256` (salt aleatório de 16 bytes, 210 000 iterações por omissão) e `AES/GCM/NoPadding` (chave de 256 bits, IV aleatório de 12 bytes, tag de 128 bits, metadados autenticados via AAD).
+- `com.humanchain.chain` (**Épico C — US-12**)
+  - `Blockchain(difficulty, trustedIssuerPublicKey)` e `registerCommitment(commitment, credential)`: aceita compromissos apenas quando acompanhados de credencial válida do emissor confiável ligada ao próprio compromisso, e recusa compromissos duplicados (pendentes ou minerados).
+- `com.humanchain.app` (**Épico D**)
+  - `HumanChainApp`: verifica provas de inclusão de Merkle contra a raiz publicada na blockchain (US-17), garante uma conta por nullifier/compromisso por aplicação (US-15) e autentica utilizadores via desafio-resposta com nonce aleatório de uso único e assinatura `Ed25519` (US-16).
+  - `RegistrationRequest`, `RegisteredAccount`, `AuthChallenge`, `AuthResponse`, `DuplicateNullifierException`, `MembershipProofException`.
+  - `UserWallet` gera nullifiers `SHA-256("humanchain:nullifier:v1:" || len(appId) || appId || secret)` (US-14) e pares de chaves `Ed25519` distintos por aplicação.
 - `com.humanchain.demo`
   - `ExplorerCLI`, `Main`: explorador interativo em linha de comandos e demonstração automática (`--demo`).
 
@@ -34,6 +43,11 @@ Em produção, deve substituir-se RSA sem padding por um esquema normalizado com
 Para impedir que a mesma pessoa obtenha várias credenciais sem guardar nome, validade ou número de documento em claro no histórico de emissões, o emissor armazena apenas o hash `SHA-256("doc-id:" + numeroNormalizado)` em `issuedDocumentHashes`.
 
 **Limitação / Impacto residual:** Como números de documentos têm baixa entropia e formato previsível, um atacante que aceda a `issuedDocumentHashes` e conheça (ou enumere) o número de documento de um cidadão consegue testar *offline* se esse cidadão já pediu uma credencial. Ainda assim, devido à assinatura cega, nem o atacante nem o emissor conseguem ligar esse pedido a qualquer credencial final ou compromisso na blockchain. Em produção, esta lista deve usar HMAC com chave secreta guardada em HSM/KMS (ou protocolo anónimo adicional).
+
+### Limitação Sem Provas de Conhecimento Zero (US-17 vs US-29)
+Como a implementação completa de provas de conhecimento zero (ex.: *Semaphore*, **US-29**) está fora do âmbito, a aplicação verifica a prova de Merkle diretamente contra o `commitment` submetido pelo utilizador.
+- **Implicação:** Embora os *nullifiers* e as chaves públicas `Ed25519` sejam independentes e não relacionáveis entre aplicações diferentes, duas aplicações em conluio que partilhem registos poderiam correlacionar o mesmo humano através do `commitment`.
+- Da mesma forma, sem ZK, a aplicação não consegue provar matematicamente que `nullifier == H(segredo || id_da_app)`; por isso, bloqueia localmente duplicação tanto de `nullifier` como de `commitment` dentro da mesma aplicação.
 
 ## Como Compilar, Testar e Executar
 

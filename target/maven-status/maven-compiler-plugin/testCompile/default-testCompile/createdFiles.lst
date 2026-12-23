@@ -1,0 +1,10 @@
+com\humanchain\chain\BlockchainValidationTest.class
+com\humanchain\app\ApplicationFlowTest.class
+com\humanchain\util\HashingTest.class
+com\humanchain\issuer\CredentialIssuanceTest.class
+com\humanchain\app\ApplicationFlowTest$MutableClock.class
+com\humanchain\chain\CommitmentRegistrationTest.class
+com\humanchain\chain\ProofOfWorkTest.class
+com\humanchain\wallet\WalletAndStorageTest.class
+com\humanchain\chain\MerkleTreeTest.class
+com\humanchain\demo\ExplorerCLITest.class

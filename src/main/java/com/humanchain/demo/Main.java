@@ -21,6 +21,8 @@ public class Main {
             cli.executeCommand("proof " + Hashing.sha256Hex("demo-human-2"));
             cli.executeCommand("benchmark 3");
             cli.executeCommand("demo-issuer");
+            cli.executeCommand("demo-wallet");
+            cli.executeCommand("demo-app");
             return;
         }
         cli.run();

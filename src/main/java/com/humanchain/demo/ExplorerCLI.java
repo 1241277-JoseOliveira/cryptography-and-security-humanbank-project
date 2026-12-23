@@ -1,7 +1,15 @@
 package com.humanchain.demo;
 
+import com.humanchain.app.AuthChallenge;
+import com.humanchain.app.AuthResponse;
+import com.humanchain.app.DuplicateNullifierException;
+import com.humanchain.app.HumanChainApp;
+import com.humanchain.app.MembershipProofException;
+import com.humanchain.app.RegistrationRequest;
 import com.humanchain.chain.Block;
 import com.humanchain.chain.Blockchain;
+import com.humanchain.chain.DuplicateCommitmentException;
+import com.humanchain.chain.InvalidCredentialException;
 import com.humanchain.chain.MerkleInclusionProof;
 import com.humanchain.chain.MerkleStep;
 import com.humanchain.chain.MerkleTree;
@@ -14,6 +22,8 @@ import com.humanchain.issuer.DuplicateCredentialException;
 import com.humanchain.issuer.RsaBlindSignature;
 import com.humanchain.issuer.SignedCredential;
 import com.humanchain.issuer.SimulatedDocument;
+import com.humanchain.wallet.UserWallet;
+import com.humanchain.wallet.WalletStorageException;
 
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -21,6 +31,9 @@ import java.io.InputStreamReader;
 import java.io.PrintStream;
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
@@ -85,6 +98,8 @@ public class ExplorerCLI {
             case "proof" -> printInclusionProof(arg);
             case "benchmark" -> runBenchmark(arg);
             case "demo-issuer" -> runIssuerDemo();
+            case "demo-wallet" -> runWalletDemo();
+            case "demo-app" -> runAppDemo();
             case "exit", "quit" -> {
                 out.println("Exiting ExplorerCLI.");
                 return false;
@@ -106,6 +121,8 @@ public class ExplorerCLI {
                   proof <commitment> - Generate & verify Merkle inclusion proof (US-05)
                   benchmark [max]    - Measure average PoW mining time (default max=4)
                   demo-issuer        - Run Epic B blind credential issuance demonstration
+                  demo-wallet        - Run Epic C wallet, registration & encrypted storage demo
+                  demo-app           - Run Epic D nullifier, Merkle proof & challenge-response demo
                   help               - Show this menu
                   exit               - Quit""");
     }
@@ -163,8 +180,12 @@ public class ExplorerCLI {
             out.println("Usage: add <commitment>");
             return;
         }
-        blockchain.addCommitment(commitment);
-        out.println("Queued commitment. Pending count: " + blockchain.pendingCount());
+        try {
+            blockchain.addCommitment(commitment);
+            out.println("Queued commitment. Pending count: " + blockchain.pendingCount());
+        } catch (DuplicateCommitmentException | IllegalStateException | IllegalArgumentException e) {
+            out.println("Rejected: " + e.getMessage());
+        }
     }
 
     private void mineBlock() {
@@ -259,5 +280,115 @@ public class ExplorerCLI {
         out.println("5) Issued document hashes stored (no PII): " + issuer.issuedCount());
         out.println("   Note: blind signatures (" + blindSigA.toString(16).substring(0, 12)
                 + "...) do not match unblinded (" + signedA.signatureHex().substring(0, 12) + "...).");
+    }
+
+    private void runWalletDemo() {
+        out.println("--- Epic C: Wallet, Credential-Gated Registration & Encrypted Storage Demo ---");
+        DocumentRegistry registry = DocumentRegistry.createSampleRegistry();
+        CredentialIssuer issuer = new CredentialIssuer(registry);
+        Blockchain gatedChain = new Blockchain(1, issuer.getPublicKey());
+
+        SimulatedDocument ana = registry.findByNumber("PT-SIM-0001").orElseThrow();
+        UserWallet wallet = UserWallet.generate();
+        RsaBlindSignature.BlindedRequest req = wallet.createBlindedRequest(issuer.getPublicKey());
+        BigInteger blindSig = issuer.issueBlindCredential(ana, req.blindedMessage());
+        SignedCredential cred = wallet.receiveBlindSignature(blindSig, req, issuer.getPublicKey());
+
+        wallet.registerOn(gatedChain);
+        Block mined = gatedChain.mineBlock();
+        out.println("1) Commitment registered & mined in Block #" + mined.getIndex()
+                + ": " + wallet.getCommitment().substring(0, 16) + "...");
+
+        try {
+            wallet.registerOn(gatedChain);
+        } catch (DuplicateCommitmentException e) {
+            out.println("2) Duplicate commitment blocked: " + e.getMessage());
+        }
+
+        UserWallet forgedWallet = UserWallet.generate();
+        try {
+            gatedChain.registerCommitment(forgedWallet.getCommitment(), cred);
+        } catch (InvalidCredentialException e) {
+            out.println("3) Mismatched credential blocked: " + e.getMessage());
+        }
+
+        Path tempFile = null;
+        char[] pass = "demo-wallet-pass!".toCharArray();
+        char[] wrongPass = "wrong-pass!".toCharArray();
+        try {
+            tempFile = Files.createTempFile("humanchain-demo-", ".wallet");
+            wallet.saveEncrypted(tempFile, pass);
+            UserWallet reloaded = UserWallet.loadEncrypted(tempFile, pass);
+            out.println("4) Encrypted wallet saved & restored (commitment matches): "
+                    + wallet.getCommitment().equals(reloaded.getCommitment()));
+            try {
+                UserWallet.loadEncrypted(tempFile, wrongPass);
+            } catch (WalletStorageException e) {
+                out.println("5) Wrong password rejected: " + e.getMessage());
+            }
+            reloaded.destroy();
+        } catch (IOException e) {
+            out.println("Wallet demo I/O error: " + e.getMessage());
+        } finally {
+            Arrays.fill(pass, '\0');
+            Arrays.fill(wrongPass, '\0');
+            wallet.destroy();
+            forgedWallet.destroy();
+            if (tempFile != null) {
+                try {
+                    Files.deleteIfExists(tempFile);
+                } catch (IOException ignored) {
+                }
+            }
+        }
+    }
+
+    private void runAppDemo() {
+        out.println("--- Epic D: Application Usage (Nullifiers, Merkle Proof & Ed25519 Auth) ---");
+        DocumentRegistry registry = DocumentRegistry.createSampleRegistry();
+        CredentialIssuer issuer = new CredentialIssuer(registry);
+        Blockchain gatedChain = new Blockchain(1, issuer.getPublicKey());
+
+        SimulatedDocument ana = registry.findByNumber("PT-SIM-0001").orElseThrow();
+        UserWallet anaWallet = UserWallet.generate();
+        RsaBlindSignature.BlindedRequest req = anaWallet.createBlindedRequest(issuer.getPublicKey());
+        BigInteger blindSig = issuer.issueBlindCredential(ana, req.blindedMessage());
+        anaWallet.receiveBlindSignature(blindSig, req, issuer.getPublicKey());
+        anaWallet.registerOn(gatedChain);
+        gatedChain.mineBlock();
+
+        HumanChainApp forumApp = new HumanChainApp("forum-app", gatedChain);
+        HumanChainApp votingApp = new HumanChainApp("voting-app", gatedChain);
+
+        RegistrationRequest forumReq = anaWallet.createRegistrationRequest("forum-app", gatedChain);
+        RegistrationRequest votingReq = anaWallet.createRegistrationRequest("voting-app", gatedChain);
+
+        forumApp.register(forumReq);
+        votingApp.register(votingReq);
+        out.println("1) Unlinkable nullifiers across apps: "
+                + !forumReq.nullifier().equals(votingReq.nullifier()));
+        out.println("   forum=" + forumReq.nullifier().substring(0, 12)
+                + "... | voting=" + votingReq.nullifier().substring(0, 12) + "...");
+
+        try {
+            forumApp.register(anaWallet.createRegistrationRequest("forum-app", gatedChain));
+        } catch (DuplicateNullifierException e) {
+            out.println("2) Duplicate app registration blocked: " + e.getMessage());
+        }
+
+        AuthChallenge challenge = forumApp.createChallenge(forumReq.nullifier());
+        AuthResponse response = anaWallet.signChallenge(challenge);
+        out.println("3) Ed25519 challenge-response accepted: " + forumApp.verifyChallengeResponse(response));
+        out.println("4) Replayed response rejected:          " + !forumApp.verifyChallengeResponse(response));
+
+        UserWallet ghost = UserWallet.generate();
+        try {
+            ghost.createRegistrationRequest("forum-app", gatedChain);
+        } catch (MembershipProofException e) {
+            out.println("5) Unregistered human blocked: " + e.getMessage());
+        } finally {
+            anaWallet.destroy();
+            ghost.destroy();
+        }
     }
 }

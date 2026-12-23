@@ -25,6 +25,8 @@ class ExplorerCLITest {
                 "proof alice-commitment",
                 "benchmark 2",
                 "demo-issuer",
+                "demo-wallet",
+                "demo-app",
                 "exit") + "\n";
 
         ByteArrayOutputStream baos = new ByteArrayOutputStream();
@@ -42,6 +44,9 @@ class ExplorerCLITest {
         assertTrue(output.contains("Verified solely with Merkle root: true"));
         assertTrue(output.contains("difficulty=2"));
         assertTrue(output.contains("Ana credential verified by application:   true"));
+        assertTrue(output.contains("Encrypted wallet saved & restored (commitment matches): true"));
+        assertTrue(output.contains("Ed25519 challenge-response accepted: true"));
+        assertTrue(output.contains("Replayed response rejected:          true"));
     }
 }
 
