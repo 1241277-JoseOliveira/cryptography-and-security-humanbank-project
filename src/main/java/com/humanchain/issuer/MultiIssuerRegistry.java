@@ -25,9 +25,11 @@ public class MultiIssuerRegistry {
         if (issuers.isEmpty()) {
             throw new IllegalArgumentException("At least one issuer must be configured.");
         }
-        if (requiredApprovals < 1 || requiredApprovals > issuers.size()) {
+        int minMajority = (issuers.size() / 2) + 1;
+        if (requiredApprovals < minMajority || requiredApprovals > issuers.size()) {
             throw new IllegalArgumentException(
-                    "requiredApprovals must be between 1 and " + issuers.size() + ".");
+                    "requiredApprovals must be a strict majority (" + minMajority
+                            + ".." + issuers.size() + " for " + issuers.size() + " issuers).");
         }
 
         Map<String, RsaPublicKey> copy = new LinkedHashMap<>();

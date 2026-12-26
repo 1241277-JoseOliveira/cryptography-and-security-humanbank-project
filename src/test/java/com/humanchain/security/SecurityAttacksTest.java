@@ -22,6 +22,7 @@ class SecurityAttacksTest {
         assertTrue(report.outcome().contains("issuerDuplicateBlocked=true"));
         assertTrue(report.outcome().contains("chainDuplicateBlocked=true"));
         assertTrue(report.outcome().contains("appDuplicateBlocked=true"));
+        assertTrue(report.outcome().contains("commitmentHijackBlocked=true"));
         assertTrue(report.format().contains("BLOCKED"));
     }
 

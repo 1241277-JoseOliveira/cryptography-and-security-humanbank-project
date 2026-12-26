@@ -79,7 +79,7 @@ public final class AttackDemonstrations {
         chain.mineBlock();
 
         HumanChainApp forum = new HumanChainApp("forum-app", chain, FIXED_CLOCK, 60_000L);
-        forum.register(wallet.createRegistrationRequest("forum-app", chain));
+        forum.register(wallet.createRegistrationRequest(forum.createRegistrationChallenge(), chain));
 
         // Vector 1: same document requests a second credential
         boolean docDuplicateBlocked = false;
@@ -102,26 +102,52 @@ public final class AttackDemonstrations {
         // Vector 3: same secret tries to open a second account in the same app
         boolean nullifierDuplicateBlocked = false;
         try {
-            forum.register(wallet.createRegistrationRequest("forum-app", chain));
+            forum.register(wallet.createRegistrationRequest(forum.createRegistrationChallenge(), chain));
         } catch (DuplicateNullifierException e) {
             nullifierDuplicateBlocked = true;
         }
 
+        // Vector 4: attacker bot tries to hijack Alice's public on-chain commitment without her identity key
+        boolean hijackBlocked = false;
+        UserWallet botWallet = UserWallet.generate();
+        try {
+            var botChallenge = forum.createRegistrationChallenge();
+            var aliceLegitReq = wallet.createRegistrationRequest(botChallenge, chain);
+            var botChallenge2 = forum.createRegistrationChallenge();
+            var botFakeReq = botWallet.createRegistrationRequest(botChallenge2, chain);
+            var hijackedReq = new RegistrationRequest(
+                    wallet.getCommitment(),
+                    aliceLegitReq.inclusionProof(),
+                    botFakeReq.nullifier(),
+                    botFakeReq.authPublicKey(),
+                    botWallet.getIdentityPublicKey(),
+                    botWallet.getRevocationHash(),
+                    botChallenge2.nonce(),
+                    botFakeReq.ownershipSignature());
+            forum.register(hijackedReq);
+        } catch (Exception e) {
+            hijackBlocked = true;
+        } finally {
+            botWallet.destroy();
+        }
+
         wallet.destroy();
-        boolean allBlocked = docDuplicateBlocked && commitmentDuplicateBlocked && nullifierDuplicateBlocked;
+        boolean allBlocked = docDuplicateBlocked && commitmentDuplicateBlocked
+                && nullifierDuplicateBlocked && hijackBlocked;
         return new AttackReport(
                 "ATK-01",
-                "Sybil Attack (Duplicate Document & Secret)",
+                "Sybil & Commitment-Hijacking Attack",
                 "Attacker attempts to obtain multiple credentials with the same document, "
-                        + "re-register the same commitment on-chain, and open two accounts with the same secret.",
+                        + "re-register the same commitment on-chain, open two accounts with the same secret, "
+                        + "and hijack another user's public commitment without their identity key.",
                 allBlocked,
                 "issuerDuplicateBlocked=" + docDuplicateBlocked
                         + ", chainDuplicateBlocked=" + commitmentDuplicateBlocked
-                        + ", appDuplicateBlocked=" + nullifierDuplicateBlocked,
-                "Blocked at all three layers: issuer stores SHA-256 of normalized document number, "
-                        + "blockchain rejects duplicate commitments, and the app enforces unique "
-                        + "nullifiers/commitments per account. Residual risk: a colluding/malicious "
-                        + "issuer or credential seller can still bypass one-human-one-identity (see ATK-05, ATK-06).");
+                        + ", appDuplicateBlocked=" + nullifierDuplicateBlocked
+                        + ", commitmentHijackBlocked=" + hijackBlocked,
+                "Blocked at every layer: issuer stores SHA-256 of normalized document number, "
+                        + "blockchain rejects duplicate commitments and verifies issuer signatures in validate(), "
+                        + "and apps require proof of possession via the Ed25519 identity key over a single-use nonce.");
     }
 
     /**
@@ -143,8 +169,8 @@ public final class AttackDemonstrations {
         HumanChainApp forum = new HumanChainApp("forum-app", chain, FIXED_CLOCK, 60_000L);
         HumanChainApp voting = new HumanChainApp("voting-app", chain, FIXED_CLOCK, 60_000L);
 
-        RegistrationRequest forumReq = wallet.createRegistrationRequest("forum-app", chain);
-        RegistrationRequest votingReq = wallet.createRegistrationRequest("voting-app", chain);
+        RegistrationRequest forumReq = wallet.createRegistrationRequest(forum.createRegistrationChallenge(), chain);
+        RegistrationRequest votingReq = wallet.createRegistrationRequest(voting.createRegistrationChallenge(), chain);
         forum.register(forumReq);
         voting.register(votingReq);
 

@@ -60,16 +60,17 @@ sequenceDiagram
     participant AppA as Application A (Forum)
     participant AppB as Application B (Voting)
 
-    User->>User: Generate 256-bit secret & commitment H(secret)
+    User->>User: Generate secret, Ed25519 identity key & v2 commitment H(idPubKey, revokeHash)
     User->>Issuer: Present fictional ID + blinded commitment m' = H(c) * r^e mod n
     Issuer->>Issuer: Validate ID & reject duplicate doc hash
     Issuer-->>User: Return blind signature s' = (m')^d mod n
     User->>User: Unblind s = s' * r^-1 mod n
     User->>Chain: Submit (commitment, signedCredential)
-    Chain->>Chain: Verify issuer signature, binding & uniqueness; mine block with Merkle root
-    User->>AppA: Send (commitment, Merkle proof, nullifier_A, Ed25519 pubKey_A)
-    AppA->>Chain: Verify Merkle proof against published block root
-    AppA-->>User: Issue single-use 32-byte random nonce
+    Chain->>Chain: Verify issuer signature, binding & uniqueness; store entry + signature & mine block
+    AppA-->>User: Issue single-use 32-byte registration nonce
+    User->>AppA: Send (commitment, Merkle proof, nullifier_A, appPubKey_A, idPubKey, revokeHash, ownershipSig)
+    AppA->>Chain: Verify commitment recomputation, ownershipSig, Merkle proof & revocation status
+    AppA-->>User: Issue single-use 32-byte login nonce
     User-->>AppA: Return Ed25519 signature over (appId, nullifier_A, nonce)
     User->>AppB: Repeat with unlinkable nullifier_B and distinct Ed25519 pubKey_B
 ```
@@ -80,13 +81,13 @@ sequenceDiagram
 
 | Primitive | Where Used | Why It Was Chosen |
 |---|---|---|
-| **SHA-256** (`MessageDigest`) | Block chaining, document dedup hashes, commitments, nullifiers, revocation proofs | Deterministic, collision-resistant, preimage-resistant, and natively supported in the JDK. Domain separation prefixes (`leaf:`, `node:`, `doc-id:`, `humanchain:commitment:v1:`, etc.) prevent cross-context hash collisions. |
+| **SHA-256** (`MessageDigest`) | Block chaining, document dedup hashes, v2 commitments, nullifiers, revocation proofs | Deterministic, collision-resistant, preimage-resistant, and natively supported in the JDK. Commitment format `SHA-256("humanchain:commitment:v2:" \|\| len(idPubKey) \|\| idPubKey \|\| revocationHash)` binds both proof of possession and authenticated revocation into every on-chain commitment. |
 | **Constant-time comparison** (`MessageDigest.isEqual`) | Signature verification, credential-to-commitment binding, challenge checks, revocation checks | Mitigates timing side-channel leaks when comparing sensitive digests or verification results. |
 | **Merkle Tree** | Block commitment summary & membership proofs | Summarizes $N$ commitments in a single 32-byte root inside the block header and enables logarithmic $O(\log N)$ inclusion proofs verified solely against the published root. |
 | **Proof of Work** | Block creation & tampering cost demonstration | Makes rewriting historical blocks computationally expensive; configurable difficulty enables reproducible benchmarking. |
 | **RSA Blind Signatures (Chaum)** | Issuer credential signing | Breaks the link between the identity verified by the issuer and the final commitment published on-chain. *(Pedagogical note below.)* |
 | **Ed25519** (`Signature`) | Per-application challenge-response authentication | Modern, deterministic, fast elliptic-curve signature scheme built into the JDK; avoids password transmission and replay risks when combined with single-use nonces. |
-| **PBKDF2-HMAC-SHA256 + AES-256-GCM** | Encrypted local wallet file | Derives a 256-bit key with a random 16-byte salt and 210,000 iterations, then provides authenticated encryption (12-byte random IV, 128-bit GCM tag, header metadata bound via AAD). |
+| **PBKDF2-HMAC-SHA256 + AES-256-GCM** | Encrypted local wallet file (`HUMANCHAIN-WALLET-V2`) | Derives a 256-bit key with a random 16-byte salt and 210,000 iterations, then provides authenticated encryption (12-byte random IV, 128-bit GCM tag, header metadata bound via AAD) persisting the master secret, Ed25519 identity key pair, issuer credential, and all per-application Ed25519 key pairs. |
 | **CSPRNG** (`SecureRandom`) | Secrets, RSA blinding factors, nonces, salts, IVs, Ed25519 keys | Ensures cryptographic unpredictability across all sensitive random values. |
 
 ---

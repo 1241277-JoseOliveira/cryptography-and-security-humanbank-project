@@ -1,11 +1,17 @@
 package com.humanchain.wallet;
 
+import com.humanchain.app.AuthChallenge;
+import com.humanchain.app.AuthResponse;
+import com.humanchain.app.HumanChainApp;
+import com.humanchain.app.RegistrationRequest;
+import com.humanchain.chain.Blockchain;
 import com.humanchain.issuer.CredentialIssuer;
 import com.humanchain.issuer.CredentialVerifier;
 import com.humanchain.issuer.DocumentRegistry;
 import com.humanchain.issuer.RsaBlindSignature;
 import com.humanchain.issuer.SignedCredential;
 import com.humanchain.issuer.SimulatedDocument;
+import com.humanchain.util.CommitmentFormat;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -19,8 +25,8 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.util.Base64;
-import java.util.HexFormat;
 import java.util.HashSet;
+import java.util.HexFormat;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -39,7 +45,7 @@ class WalletAndStorageTest {
     Path tempDir;
 
     @Test
-    void generatedWalletsProduceUniqueSecretsAndValidCommitments() {
+    void generatedWalletsProduceUniqueSecretsAndValidV2Commitments() {
         Set<String> commitments = new HashSet<>();
         for (int i = 0; i < 20; i++) {
             UserWallet wallet = UserWallet.generate(new SecureRandom());
@@ -49,9 +55,12 @@ class WalletAndStorageTest {
             assertTrue(commitments.add(commitment));
             assertTrue(wallet.getCredential().isEmpty());
 
+            String recomputed = CommitmentFormat.computeCommitment(
+                    wallet.getIdentityPublicKey(), wallet.getRevocationHash());
+            assertEquals(commitment, recomputed);
+
             byte[] secret = wallet.copySecretForStorage();
             assertEquals(UserWallet.SECRET_LENGTH_BYTES, secret.length);
-            assertEquals(commitment, UserWallet.computeCommitment(secret));
             assertFalse(wallet.toString().contains(HexFormat.of().formatHex(secret)));
         }
     }
@@ -92,21 +101,34 @@ class WalletAndStorageTest {
     }
 
     @Test
-    void encryptedWalletRoundTripsSecretAndCredentialWithoutExposingPlaintext() throws Exception {
+    void encryptedWalletPersistsSecretIdentityKeyCredentialAndPerAppKeysAcrossReopen() throws Exception {
         DocumentRegistry registry = new DocumentRegistry();
         SimulatedDocument alice = new SimulatedDocument("Alice Fictional", "PT-SIM-301", TODAY.plusYears(2));
         registry.registerDocument(alice);
         CredentialIssuer issuer = new CredentialIssuer(registry, FIXED_CLOCK);
+        Blockchain chain = new Blockchain(1, issuer.getPublicKey());
 
         UserWallet original = UserWallet.generate();
         RsaBlindSignature.BlindedRequest req = original.createBlindedRequest(issuer.getPublicKey());
         BigInteger blindSig = issuer.issueBlindCredential(alice, req.blindedMessage());
         SignedCredential cred = original.receiveBlindSignature(blindSig, req, issuer.getPublicKey());
+        original.registerOn(chain);
+        chain.mineBlock();
+
+        // Register on an app before saving & closing the wallet
+        HumanChainApp forum = new HumanChainApp("forum-app", chain, FIXED_CLOCK, 60_000L);
+        RegistrationRequest regReq = original.createRegistrationRequest(
+                forum.createRegistrationChallenge(), chain);
+        forum.register(regReq);
+
         byte[] rawSecret = original.copySecretForStorage();
+        String expectedCommitment = original.getCommitment();
+        String expectedNullifier = original.generateNullifier("forum-app");
 
         Path walletFile = tempDir.resolve("alice.wallet");
         char[] password = "correct-horse-battery-staple".toCharArray();
         original.saveEncrypted(walletFile, password);
+        original.destroy();
 
         String fileContent = Files.readString(walletFile, StandardCharsets.UTF_8);
         assertTrue(fileContent.startsWith(WalletStorage.MAGIC_HEADER));
@@ -114,16 +136,24 @@ class WalletAndStorageTest {
         assertTrue(fileContent.contains("iterations=" + WalletStorage.DEFAULT_ITERATIONS));
         assertFalse(fileContent.contains(HexFormat.of().formatHex(rawSecret)));
         assertFalse(fileContent.contains(Base64.getEncoder().encodeToString(rawSecret)));
-        assertFalse(fileContent.contains(original.getCommitment()));
+        assertFalse(fileContent.contains(expectedCommitment));
         assertFalse(fileContent.contains(cred.signatureHex()));
 
+        // Reopen wallet from encrypted file and verify login still succeeds with persisted Ed25519 keys
         UserWallet restored = UserWallet.loadEncrypted(walletFile, password);
-        assertEquals(original.getCommitment(), restored.getCommitment());
+        assertEquals(expectedCommitment, restored.getCommitment());
+        assertEquals(expectedNullifier, restored.generateNullifier("forum-app"));
         assertEquals(HexFormat.of().formatHex(rawSecret),
                 HexFormat.of().formatHex(restored.copySecretForStorage()));
         assertTrue(restored.getCredential().isPresent());
         assertEquals(cred.signature(), restored.getCredential().get().signature());
         assertTrue(CredentialVerifier.verify(restored.getCredential().get(), issuer.getPublicKey()));
+
+        AuthChallenge loginChallenge = forum.createChallenge(expectedNullifier);
+        AuthResponse loginResponse = restored.signChallenge(loginChallenge);
+        assertTrue(forum.verifyChallengeResponse(loginResponse));
+
+        restored.destroy();
     }
 
     @Test

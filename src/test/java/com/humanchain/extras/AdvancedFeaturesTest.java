@@ -13,6 +13,7 @@ import com.humanchain.issuer.CredentialIssuer;
 import com.humanchain.issuer.DocumentRegistry;
 import com.humanchain.issuer.MultiIssuerRegistry;
 import com.humanchain.issuer.RsaBlindSignature;
+import com.humanchain.issuer.RsaPublicKey;
 import com.humanchain.issuer.SignedCredential;
 import com.humanchain.issuer.SimulatedDocument;
 import com.humanchain.wallet.UserWallet;
@@ -65,7 +66,7 @@ class AdvancedFeaturesTest {
     }
 
     @Test
-    void anonymousRevocationBlocksFutureRegistrationAndPendingAuthWithoutExposingSecret() {
+    void anonymousRevocationIsAuthenticatedAndBlocksFutureRegistrationAndPendingAuth() {
         CredentialIssuer issuer = new CredentialIssuer(docRegistry, FIXED_CLOCK);
         Blockchain chain = new Blockchain(1, issuer.getPublicKey());
         RevocationRegistry revocationRegistry = new RevocationRegistry();
@@ -76,34 +77,31 @@ class AdvancedFeaturesTest {
         wallet.registerOn(chain);
         chain.mineBlock();
 
-        // Bind public revocation hash without exposing the wallet secret
-        revocationRegistry.bindRevocationHash(wallet.getCommitment(), wallet.getRevocationHash());
-        assertTrue(revocationRegistry.hasBinding(wallet.getCommitment()));
-        assertFalse(revocationRegistry.isRevoked(wallet.getCommitment()));
-        assertThrows(IllegalStateException.class,
-                () -> revocationRegistry.bindRevocationHash(wallet.getCommitment(), wallet.getRevocationHash()));
-
-        // Wrong revocation secret cannot revoke someone else's commitment
+        // Wrong revocation secret or attacker identity key cannot revoke Alice's commitment
         UserWallet attacker = UserWallet.generate();
-        assertFalse(revocationRegistry.revoke(wallet.getCommitment(), new byte[]{1, 2, 3}));
+        assertFalse(revocationRegistry.revoke(
+                wallet.getCommitment(), wallet.getIdentityPublicKey(), new byte[]{1, 2, 3}));
+        assertFalse(revocationRegistry.revoke(
+                wallet.getCommitment(), attacker.getIdentityPublicKey(), new byte[]{4, 5, 6}));
         assertFalse(revocationRegistry.isRevoked(wallet.getCommitment()));
 
         // Register on app A and prepare a valid auth response before revoking
         HumanChainApp appA = new HumanChainApp("app-a", chain, FIXED_CLOCK, 60_000L, revocationRegistry);
         HumanChainApp appB = new HumanChainApp("app-b", chain, FIXED_CLOCK, 60_000L, revocationRegistry);
-        RegistrationRequest reqA = wallet.createRegistrationRequest("app-a", chain);
+        RegistrationRequest reqA = wallet.createRegistrationRequest(
+                appA.createRegistrationChallenge(), chain);
         appA.register(reqA);
         AuthChallenge pendingChallenge = appA.createChallenge(reqA.nullifier());
         AuthResponse pendingResponse = wallet.signChallenge(pendingChallenge);
 
-        // Save and reload wallet to confirm revocation sub-secret works across encrypted storage
+        // Save and reload wallet to confirm revocation works seamlessly after reopen
         Path walletFile = tempDir.resolve("alice.wallet");
         char[] pass = "revocation-test-pass!".toCharArray();
         wallet.saveEncrypted(walletFile, pass);
         UserWallet reloaded = UserWallet.loadEncrypted(walletFile, pass);
         assertEquals(wallet.getRevocationHash(), reloaded.getRevocationHash());
 
-        // Anonymous self-revocation succeeds once, second revocation returns false
+        // Authenticated anonymous self-revocation succeeds once; second revocation returns false
         assertTrue(reloaded.revokeOn(revocationRegistry));
         assertTrue(revocationRegistry.isRevoked(wallet.getCommitment()));
         assertEquals(1, revocationRegistry.revokedCount());
@@ -112,7 +110,8 @@ class AdvancedFeaturesTest {
         // Revoked commitment cannot authenticate pending challenge, get new challenges, or join new apps
         assertFalse(appA.verifyChallengeResponse(pendingResponse));
         assertThrows(IllegalStateException.class, () -> appA.createChallenge(reqA.nullifier()));
-        RegistrationRequest reqB = wallet.createRegistrationRequest("app-b", chain);
+        RegistrationRequest reqB = wallet.createRegistrationRequest(
+                appB.createRegistrationChallenge(), chain);
         assertThrows(MembershipProofException.class, () -> appB.register(reqB));
 
         wallet.destroy();
@@ -127,7 +126,7 @@ class AdvancedFeaturesTest {
         CredentialIssuer issuer3 = new CredentialIssuer(docRegistry, FIXED_CLOCK);
         CredentialIssuer outsider = new CredentialIssuer(docRegistry, FIXED_CLOCK);
 
-        Map<String, com.humanchain.issuer.RsaPublicKey> trusted = new LinkedHashMap<>();
+        Map<String, RsaPublicKey> trusted = new LinkedHashMap<>();
         trusted.put("issuer-1", issuer1.getPublicKey());
         trusted.put("issuer-2", issuer2.getPublicKey());
         trusted.put("issuer-3", issuer3.getPublicKey());
@@ -180,15 +179,38 @@ class AdvancedFeaturesTest {
     }
 
     @Test
-    void multiIssuerRegistryValidatesConfiguration() {
-        CredentialIssuer issuer1 = new CredentialIssuer(docRegistry, FIXED_CLOCK);
+    void multiIssuerRegistryEnforcesStrictMajorityQuorum() {
+        CredentialIssuer i1 = new CredentialIssuer(docRegistry, FIXED_CLOCK);
+        CredentialIssuer i2 = new CredentialIssuer(docRegistry, FIXED_CLOCK);
+        CredentialIssuer i3 = new CredentialIssuer(docRegistry, FIXED_CLOCK);
+        CredentialIssuer i4 = new CredentialIssuer(docRegistry, FIXED_CLOCK);
+
         assertThrows(IllegalArgumentException.class, () -> new MultiIssuerRegistry(Map.of(), 1));
         assertThrows(IllegalArgumentException.class,
-                () -> new MultiIssuerRegistry(Map.of("i1", issuer1.getPublicKey()), 0));
+                () -> new MultiIssuerRegistry(Map.of("i1", i1.getPublicKey()), 0));
         assertThrows(IllegalArgumentException.class,
-                () -> new MultiIssuerRegistry(Map.of("i1", issuer1.getPublicKey()), 2));
+                () -> new MultiIssuerRegistry(Map.of("i1", i1.getPublicKey()), 2));
         assertThrows(IllegalArgumentException.class,
                 () -> new MultiIssuerRegistry(
-                        Map.of("i1", issuer1.getPublicKey(), "i2", issuer1.getPublicKey()), 1));
+                        Map.of("i1", i1.getPublicKey(), "i2", i1.getPublicKey()), 2));
+
+        // Non-majority quorums (k <= n/2) are rejected so disjoint quorums cannot double-issue
+        assertThrows(IllegalArgumentException.class,
+                () -> new MultiIssuerRegistry(
+                        Map.of("i1", i1.getPublicKey(), "i2", i2.getPublicKey()), 1));
+        assertThrows(IllegalArgumentException.class,
+                () -> new MultiIssuerRegistry(
+                        Map.of("i1", i1.getPublicKey(), "i2", i2.getPublicKey(), "i3", i3.getPublicKey()), 1));
+        assertThrows(IllegalArgumentException.class,
+                () -> new MultiIssuerRegistry(
+                        Map.of("i1", i1.getPublicKey(), "i2", i2.getPublicKey(),
+                                "i3", i3.getPublicKey(), "i4", i4.getPublicKey()), 2));
+
+        // Strict majority quorums succeed
+        assertEquals(2, new MultiIssuerRegistry(
+                Map.of("i1", i1.getPublicKey(), "i2", i2.getPublicKey()), 2).getRequiredApprovals());
+        assertEquals(3, new MultiIssuerRegistry(
+                Map.of("i1", i1.getPublicKey(), "i2", i2.getPublicKey(),
+                        "i3", i3.getPublicKey(), "i4", i4.getPublicKey()), 3).getRequiredApprovals());
     }
 }

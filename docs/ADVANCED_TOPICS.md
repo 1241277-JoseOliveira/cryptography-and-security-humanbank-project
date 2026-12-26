@@ -9,15 +9,16 @@ This document covers the two implemented extensions (**anonymous revocation** an
 **Classes:** `com.humanchain.chain.RevocationRegistry`, `UserWallet.getRevocationHash()`, `UserWallet.revokeOn(...)`, and optional `RevocationRegistry` integration in `HumanChainApp`.
 
 ### Design
-To let a user revoke a compromised credential **without contacting the issuer**, **without revealing personal identity**, and **without exposing the main wallet `secret`** (which could otherwise derive application nullifiers), the wallet derives an independent revocation sub-secret via domain separation:
+To let a user revoke a compromised credential **without contacting the issuer**, **without revealing personal identity**, and **without exposing the main wallet `secret`** (which could otherwise derive application nullifiers), the wallet embeds `revocationHash` directly inside the v2 commitment:
 
 ```text
 revocationSecret = SHA-256("humanchain:revoke-secret:v1:" || secret)
 revocationHash   = SHA-256("humanchain:revoke-hash:v1:"   || revocationSecret)
+commitment       = SHA-256("humanchain:commitment:v2:"    || len(idPubKey) || idPubKey || revocationHash)
 ```
 
-1. **Opt-in binding:** The wallet publishes `(commitment, revocationHash)` to `RevocationRegistry`.
-2. **Self-revocation:** If the credential is compromised, the owner reveals `(commitment, revocationSecret)`. The registry checks `SHA-256("humanchain:revoke-hash:v1:" || revocationSecret) == revocationHash` in constant time and marks `commitment` as revoked.
+1. **No separate binding step:** Because `revocationHash` is committed directly inside `commitment`, there is no unauthenticated registration call an attacker could hijack.
+2. **Self-revocation:** If the credential is compromised, the owner reveals `(commitment, identityPublicKey, revocationSecret)`. The registry recomputes `revocationHash` and `expectedCommitment`, verifies equality with `commitment` in constant time, and marks `commitment` as revoked.
 3. **Application enforcement:** Any `HumanChainApp` connected to the `RevocationRegistry` immediately blocks new registrations (`MembershipProofException`), refuses new challenges (`IllegalStateException`), and rejects pending challenge responses (`verifyChallengeResponse(...) == false`) for that commitment.
 
 ### Security Properties and Trade-Offs
@@ -82,7 +83,7 @@ NIST finalized its first three post-quantum standards [2]:
 **Classes:** `com.humanchain.issuer.MultiIssuerRegistry`, `Blockchain(int difficulty, MultiIssuerRegistry)`, and `Blockchain.registerCommitmentWithQuorum(String, List<SignedCredential>)`.
 
 ### How It Reduces Trust in a Single Issuer
-Instead of trusting one issuer (the single point of failure demonstrated by the malicious-issuer attack `ATK-05`), the blockchain can require approvals from a **`k-of-n` quorum** (for example, **2-of-3** independent issuers):
+Instead of trusting one issuer (the single point of failure demonstrated by the malicious-issuer attack `ATK-05`), the blockchain can require approvals from a **strict-majority `k-of-n` quorum** (`k > n / 2`, for example **2-of-3** or **3-of-4** independent issuers):
 - Each issuer registers a unique identifier and unique public key (duplicates are rejected).
 - Accepting a commitment requires at least $k$ valid signatures bound to that exact `commitment` from **$k$ distinct trusted issuers**.
 - Replaying the same issuer's signature multiple times counts only once, and outsider signatures do not count toward the quorum.

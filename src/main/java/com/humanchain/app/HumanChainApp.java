@@ -2,6 +2,7 @@ package com.humanchain.app;
 
 import com.humanchain.chain.Blockchain;
 import com.humanchain.chain.RevocationRegistry;
+import com.humanchain.util.CommitmentFormat;
 import com.humanchain.util.Hashing;
 
 import java.security.GeneralSecurityException;
@@ -17,16 +18,14 @@ import java.util.Optional;
 import java.util.Set;
 
 /**
- * Verifier application accepting only unique, blockchain-registered humans.
+ * Verifier application accepting only unique, blockchain-registered humans who prove ownership
+ * of their commitment via an Ed25519 identity signature over a single-use registration nonce.
  *
- * <p><strong>Privacy &amp; Non-ZK Limitation:</strong> Because full zero-knowledge proofs
- * (e.g. Semaphore; see {@code docs/ADVANCED_TOPICS.md}) are not implemented, {@link #register(RegistrationRequest)}
- * verifies the Merkle inclusion proof directly against the submitted {@code commitment}. Consequently,
- * two <em>colluding</em> applications that share commitments could still correlate the same human
- * even though nullifiers and Ed25519 public keys are distinct and unlinkable per application.
- * In addition, without ZK the application enforces uniqueness on both {@code nullifier} and
- * {@code commitment} locally so a user cannot submit a fabricated nullifier with an already-used
- * commitment in the same application.
+ * <p><strong>Cross-App Unlinkability:</strong> Nullifiers and authentication key pairs are distinct
+ * per application. Because the commitment is disclosed during membership proof verification, two
+ * colluding applications sharing logs can correlate users through {@code commitment}. The natural
+ * next step to close this gap is a zero-knowledge proof protocol such as Semaphore (see
+ * {@code docs/ADVANCED_TOPICS.md}).
  */
 public class HumanChainApp {
 
@@ -43,6 +42,7 @@ public class HumanChainApp {
 
     private final Map<String, RegisteredAccount> accountsByNullifier = new HashMap<>();
     private final Set<String> registeredCommitments = new HashSet<>();
+    private final Map<String, RegistrationChallenge> pendingRegistrationChallenges = new HashMap<>();
     private final Map<String, AuthChallenge> pendingChallenges = new HashMap<>();
 
     public HumanChainApp(String appId, Blockchain blockchain) {
@@ -73,8 +73,27 @@ public class HumanChainApp {
     }
 
     /**
-     * Registers a human account after verifying Merkle membership against a published block root
-     * and ensuring one account per nullifier/commitment in this application.
+     * Issues a fresh, single-use random registration challenge nonce bound to this application.
+     */
+    public RegistrationChallenge createRegistrationChallenge() {
+        byte[] nonce = new byte[NONCE_LENGTH_BYTES];
+        SECURE_RANDOM.nextBytes(nonce);
+        long expiresAt = clock.millis() + challengeTtlMillis;
+        RegistrationChallenge challenge = new RegistrationChallenge(appId, nonce, expiresAt);
+        pendingRegistrationChallenges.put(challenge.nonceHex(), challenge);
+        return challenge;
+    }
+
+    /**
+     * Registers a human account after verifying:
+     * <ol>
+     *   <li>a fresh, single-use registration nonce issued by this application;</li>
+     *   <li>recomputed v2 commitment equality from {@code identityPublicKey} and {@code revocationHash};</li>
+     *   <li>proof of possession via the identity Ed25519 signature;</li>
+     *   <li>Merkle membership against a published blockchain root;</li>
+     *   <li>non-revoked status (if a revocation registry is configured);</li>
+     *   <li>uniqueness of both {@code nullifier} and {@code commitment} inside this application.</li>
+     * </ol>
      */
     public RegisteredAccount register(RegistrationRequest request) {
         Objects.requireNonNull(request, "request");
@@ -84,16 +103,56 @@ public class HumanChainApp {
         if (request.nullifier().isBlank()) {
             throw new IllegalArgumentException("Nullifier cannot be blank.");
         }
-        validateEd25519PublicKey(request.authPublicKey());
+        if (request.revocationHash().isBlank()) {
+            throw new MembershipProofException("Revocation hash cannot be blank.");
+        }
+        validateEd25519PublicKey(request.authPublicKey(), "Authentication");
+        validateEd25519PublicKey(request.identityPublicKey(), "Identity");
 
+        // Consume single-use registration nonce
+        RegistrationChallenge challenge =
+                pendingRegistrationChallenges.remove(request.registrationNonceHex());
+        if (challenge == null
+                || !appId.equals(challenge.appId())
+                || clock.millis() > challenge.expiresAtEpochMs()
+                || !Hashing.constantTimeEquals(challenge.nonce(), request.registrationNonce())) {
+            throw new MembershipProofException(
+                    "Invalid, expired, or replayed registration nonce.");
+        }
+
+        // Recompute commitment from identity key and revocation hash
+        String expectedCommitment = CommitmentFormat.computeCommitment(
+                request.identityPublicKey(), request.revocationHash());
+        if (!Hashing.constantTimeEquals(expectedCommitment, request.commitment())) {
+            throw new MembershipProofException(
+                    "Submitted commitment does not match identity public key and revocation hash.");
+        }
+
+        // Verify proof of possession signed by the identity private key
+        byte[] registrationBytes = CommitmentFormat.canonicalRegistrationBytes(
+                appId,
+                challenge.nonce(),
+                request.nullifier(),
+                request.authPublicKey(),
+                request.revocationHash());
+        if (!verifyEd25519(request.identityPublicKey(), registrationBytes, request.ownershipSignature())) {
+            throw new MembershipProofException(
+                    "Invalid ownership signature: requester did not prove possession of the commitment.");
+        }
+
+        // Verify Merkle inclusion against published blockchain root
         if (!blockchain.verifyInclusionProof(request.commitment(), request.inclusionProof())) {
             throw new MembershipProofException(
                     "Invalid Merkle inclusion proof against the published blockchain root.");
         }
+
+        // Enforce revocation status
         if (revocationRegistry != null && revocationRegistry.isRevoked(request.commitment())) {
             throw new MembershipProofException(
                     "Commitment has been revoked and cannot register in '" + appId + "'.");
         }
+
+        // Enforce one account per human inside this application
         if (accountsByNullifier.containsKey(request.nullifier())) {
             throw new DuplicateNullifierException(
                     "An account with this nullifier is already registered in app '" + appId + "'.");
@@ -162,15 +221,10 @@ public class HumanChainApp {
             return false;
         }
 
-        try {
-            Signature verifier = Signature.getInstance(AUTH_SIGNATURE_ALGORITHM);
-            verifier.initVerify(account.authPublicKey());
-            verifier.update(AuthChallenge.canonicalBytes(
-                    challenge.appId(), challenge.nullifier(), challenge.nonce()));
-            return verifier.verify(response.signature());
-        } catch (GeneralSecurityException e) {
-            return false;
-        }
+        return verifyEd25519(
+                account.authPublicKey(),
+                AuthChallenge.canonicalBytes(challenge.appId(), challenge.nullifier(), challenge.nonce()),
+                response.signature());
     }
 
     public String getAppId() {
@@ -189,11 +243,21 @@ public class HumanChainApp {
         return accountsByNullifier.size();
     }
 
-    private static void validateEd25519PublicKey(PublicKey publicKey) {
-        String alg = publicKey.getAlgorithm();
-        if (!"EdDSA".equalsIgnoreCase(alg) && !"Ed25519".equalsIgnoreCase(alg)) {
+    private static boolean verifyEd25519(PublicKey publicKey, byte[] message, byte[] signature) {
+        try {
+            Signature verifier = Signature.getInstance(AUTH_SIGNATURE_ALGORITHM);
+            verifier.initVerify(publicKey);
+            verifier.update(message);
+            return verifier.verify(signature);
+        } catch (GeneralSecurityException e) {
+            return false;
+        }
+    }
+
+    private static void validateEd25519PublicKey(PublicKey publicKey, String label) {
+        if (!CommitmentFormat.isEd25519PublicKey(publicKey)) {
             throw new IllegalArgumentException(
-                    "Authentication public key must be Ed25519 (found: " + alg + ").");
+                    label + " public key must be Ed25519 (found: " + publicKey.getAlgorithm() + ").");
         }
     }
 }

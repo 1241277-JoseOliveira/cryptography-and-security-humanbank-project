@@ -50,7 +50,7 @@ class ExplorerCLITest {
         assertTrue(output.contains("Encrypted wallet saved & restored (commitment matches): true"));
         assertTrue(output.contains("Ed25519 challenge-response accepted: true"));
         assertTrue(output.contains("Replayed response rejected:          true"));
-        assertTrue(output.contains("[ATK-01] Sybil Attack"));
+        assertTrue(output.contains("[ATK-01] Sybil & Commitment-Hijacking Attack"));
         assertTrue(output.contains("[ATK-02] Replay Attack"));
         assertTrue(output.contains("[ATK-03] Chain Tampering Attack"));
         assertTrue(output.contains("[ATK-04] Forged / Reused Credential Attack"));

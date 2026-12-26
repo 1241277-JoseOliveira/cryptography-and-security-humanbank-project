@@ -17,7 +17,13 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.GeneralSecurityException;
+import java.security.KeyFactory;
+import java.security.KeyPair;
+import java.security.PrivateKey;
+import java.security.PublicKey;
 import java.security.SecureRandom;
+import java.security.spec.PKCS8EncodedKeySpec;
+import java.security.spec.X509EncodedKeySpec;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.LinkedHashMap;
@@ -27,17 +33,13 @@ import java.util.Objects;
 /**
  * Encrypts and decrypts a {@link UserWallet} using a password-derived AES-256-GCM key.
  *
- * <p>Parameters:
- * <ul>
- *   <li>KDF: {@code PBKDF2WithHmacSHA256} with random 16-byte salt and 210,000 iterations (default).</li>
- *   <li>Cipher: {@code AES/GCM/NoPadding} with 256-bit key, random 12-byte IV, and 128-bit auth tag.</li>
- *   <li>AAD: header metadata ({@code magic}, {@code kdf}, {@code iterations}, {@code salt}, {@code iv})
- *       is authenticated as associated data so metadata tampering fails decryption.</li>
- * </ul>
+ * <p>Format {@code HUMANCHAIN-WALLET-V2} persists the master secret, Ed25519 identity key pair,
+ * optional issuer credential, and all per-application Ed25519 authentication key pairs so a user
+ * can close, reopen, and authenticate seamlessly across restarts.
  */
 public final class WalletStorage {
 
-    public static final String MAGIC_HEADER = "HUMANCHAIN-WALLET-V1";
+    public static final String MAGIC_HEADER = "HUMANCHAIN-WALLET-V2";
     public static final String KDF_ALGORITHM = "PBKDF2WithHmacSHA256";
     public static final String CIPHER_ALGORITHM = "AES/GCM/NoPadding";
     public static final int DEFAULT_ITERATIONS = 210_000;
@@ -47,6 +49,7 @@ public final class WalletStorage {
     public static final int AES_KEY_LENGTH_BITS = 256;
     public static final int GCM_TAG_LENGTH_BITS = 128;
 
+    private static final String KEY_ALGORITHM = "Ed25519";
     private static final SecureRandom SECURE_RANDOM = new SecureRandom();
 
     private WalletStorage() {}
@@ -177,19 +180,24 @@ public final class WalletStorage {
         byte[] secret = wallet.copySecretForStorage();
         ByteArrayOutputStream baos = new ByteArrayOutputStream();
         try (DataOutputStream dos = new DataOutputStream(baos)) {
-            dos.writeInt(secret.length);
-            dos.write(secret);
+            writeBytes(dos, secret);
+            writeKeyPair(dos, wallet.getIdentityKeyPairForStorage());
+
             var optCred = wallet.getCredential();
             dos.writeBoolean(optCred.isPresent());
             if (optCred.isPresent()) {
                 SignedCredential cred = optCred.get();
-                byte[] payloadBytes = cred.payload().getBytes(StandardCharsets.UTF_8);
-                byte[] sigBytes = cred.signatureHex().getBytes(StandardCharsets.UTF_8);
-                dos.writeInt(payloadBytes.length);
-                dos.write(payloadBytes);
-                dos.writeInt(sigBytes.length);
-                dos.write(sigBytes);
+                writeBytes(dos, cred.payload().getBytes(StandardCharsets.UTF_8));
+                writeBytes(dos, cred.signatureHex().getBytes(StandardCharsets.UTF_8));
             }
+
+            Map<String, KeyPair> appKeys = wallet.getAppKeyPairsForStorage();
+            dos.writeInt(appKeys.size());
+            for (Map.Entry<String, KeyPair> entry : appKeys.entrySet()) {
+                writeBytes(dos, entry.getKey().getBytes(StandardCharsets.UTF_8));
+                writeKeyPair(dos, entry.getValue());
+            }
+
             dos.flush();
             return baos.toByteArray();
         } finally {
@@ -197,44 +205,81 @@ public final class WalletStorage {
         }
     }
 
-    private static UserWallet deserializePayload(byte[] plaintext) throws IOException {
+    private static UserWallet deserializePayload(byte[] plaintext)
+            throws IOException, GeneralSecurityException {
+        KeyFactory keyFactory = KeyFactory.getInstance(KEY_ALGORITHM);
         try (DataInputStream dis = new DataInputStream(new ByteArrayInputStream(plaintext))) {
-            int secretLen = dis.readInt();
-            if (secretLen < UserWallet.SECRET_LENGTH_BYTES || secretLen > 1024) {
-                throw new WalletStorageException("Invalid secret length in wallet payload.");
-            }
-            byte[] secret = new byte[secretLen];
+            byte[] secret = readBytes(dis, UserWallet.SECRET_LENGTH_BYTES, 1024, "secret");
             try {
-                dis.readFully(secret);
-                boolean hasCredential = dis.readBoolean();
+                KeyPair identityKeyPair = readKeyPair(dis, keyFactory);
+
                 SignedCredential credential = null;
+                boolean hasCredential = dis.readBoolean();
                 if (hasCredential) {
-                    int payloadLen = dis.readInt();
-                    if (payloadLen <= 0 || payloadLen > 4096) {
-                        throw new WalletStorageException("Invalid credential payload length.");
-                    }
-                    byte[] payloadBytes = new byte[payloadLen];
-                    dis.readFully(payloadBytes);
-
-                    int sigLen = dis.readInt();
-                    if (sigLen <= 0 || sigLen > 4096) {
-                        throw new WalletStorageException("Invalid credential signature length.");
-                    }
-                    byte[] sigBytes = new byte[sigLen];
-                    dis.readFully(sigBytes);
-
-                    String payload = new String(payloadBytes, StandardCharsets.UTF_8);
-                    String sigHex = new String(sigBytes, StandardCharsets.UTF_8);
+                    String payload = new String(readBytes(dis, 1, 4096, "credential payload"), StandardCharsets.UTF_8);
+                    String sigHex = new String(readBytes(dis, 1, 4096, "credential signature"), StandardCharsets.UTF_8);
                     credential = new SignedCredential(payload, new BigInteger(sigHex, 16));
                 }
+
+                int appKeyCount = dis.readInt();
+                if (appKeyCount < 0 || appKeyCount > 10_000) {
+                    throw new WalletStorageException("Invalid application key count in wallet payload.");
+                }
+                Map<String, KeyPair> appKeys = new LinkedHashMap<>();
+                for (int i = 0; i < appKeyCount; i++) {
+                    String appId = new String(readBytes(dis, 1, 1024, "appId"), StandardCharsets.UTF_8);
+                    KeyPair appKeyPair = readKeyPair(dis, keyFactory);
+                    appKeys.put(appId, appKeyPair);
+                }
+
                 if (dis.read() != -1) {
                     throw new WalletStorageException("Unexpected trailing bytes in wallet payload.");
                 }
-                return UserWallet.restoreFromStorage(secret, credential);
+                return UserWallet.restoreFromStorage(secret, identityKeyPair, credential, appKeys);
             } finally {
                 Arrays.fill(secret, (byte) 0);
             }
         }
+    }
+
+    private static void writeKeyPair(DataOutputStream dos, KeyPair keyPair) throws IOException {
+        byte[] pubEncoded = keyPair.getPublic().getEncoded();
+        byte[] privEncoded = keyPair.getPrivate().getEncoded();
+        try {
+            writeBytes(dos, pubEncoded);
+            writeBytes(dos, privEncoded);
+        } finally {
+            Arrays.fill(privEncoded, (byte) 0);
+        }
+    }
+
+    private static KeyPair readKeyPair(DataInputStream dis, KeyFactory keyFactory)
+            throws IOException, GeneralSecurityException {
+        byte[] pubEncoded = readBytes(dis, 1, 4096, "public key");
+        byte[] privEncoded = readBytes(dis, 1, 4096, "private key");
+        try {
+            PublicKey pub = keyFactory.generatePublic(new X509EncodedKeySpec(pubEncoded));
+            PrivateKey priv = keyFactory.generatePrivate(new PKCS8EncodedKeySpec(privEncoded));
+            return new KeyPair(pub, priv);
+        } finally {
+            Arrays.fill(privEncoded, (byte) 0);
+        }
+    }
+
+    private static void writeBytes(DataOutputStream dos, byte[] data) throws IOException {
+        dos.writeInt(data.length);
+        dos.write(data);
+    }
+
+    private static byte[] readBytes(DataInputStream dis, int minLen, int maxLen, String label)
+            throws IOException {
+        int len = dis.readInt();
+        if (len < minLen || len > maxLen) {
+            throw new WalletStorageException("Invalid " + label + " length in wallet payload.");
+        }
+        byte[] data = new byte[len];
+        dis.readFully(data);
+        return data;
     }
 
     private static ParsedWalletFile parse(String serialized) {

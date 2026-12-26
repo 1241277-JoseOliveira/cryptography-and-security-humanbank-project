@@ -4,10 +4,12 @@ C:\Users\josep\Documents\cryptography-and-security-humanbank-project\src\main\ja
 C:\Users\josep\Documents\cryptography-and-security-humanbank-project\src\main\java\com\humanchain\app\HumanChainApp.java
 C:\Users\josep\Documents\cryptography-and-security-humanbank-project\src\main\java\com\humanchain\app\MembershipProofException.java
 C:\Users\josep\Documents\cryptography-and-security-humanbank-project\src\main\java\com\humanchain\app\RegisteredAccount.java
+C:\Users\josep\Documents\cryptography-and-security-humanbank-project\src\main\java\com\humanchain\app\RegistrationChallenge.java
 C:\Users\josep\Documents\cryptography-and-security-humanbank-project\src\main\java\com\humanchain\app\RegistrationRequest.java
 C:\Users\josep\Documents\cryptography-and-security-humanbank-project\src\main\java\com\humanchain\chain\Block.java
 C:\Users\josep\Documents\cryptography-and-security-humanbank-project\src\main\java\com\humanchain\chain\Blockchain.java
 C:\Users\josep\Documents\cryptography-and-security-humanbank-project\src\main\java\com\humanchain\chain\ChainTamperer.java
+C:\Users\josep\Documents\cryptography-and-security-humanbank-project\src\main\java\com\humanchain\chain\CommitmentEntry.java
 C:\Users\josep\Documents\cryptography-and-security-humanbank-project\src\main\java\com\humanchain\chain\DuplicateCommitmentException.java
 C:\Users\josep\Documents\cryptography-and-security-humanbank-project\src\main\java\com\humanchain\chain\InvalidCredentialException.java
 C:\Users\josep\Documents\cryptography-and-security-humanbank-project\src\main\java\com\humanchain\chain\MerkleInclusionProof.java
@@ -32,6 +34,7 @@ C:\Users\josep\Documents\cryptography-and-security-humanbank-project\src\main\ja
 C:\Users\josep\Documents\cryptography-and-security-humanbank-project\src\main\java\com\humanchain\metrics\PerformanceMetrics.java
 C:\Users\josep\Documents\cryptography-and-security-humanbank-project\src\main\java\com\humanchain\security\AttackDemonstrations.java
 C:\Users\josep\Documents\cryptography-and-security-humanbank-project\src\main\java\com\humanchain\security\AttackReport.java
+C:\Users\josep\Documents\cryptography-and-security-humanbank-project\src\main\java\com\humanchain\util\CommitmentFormat.java
 C:\Users\josep\Documents\cryptography-and-security-humanbank-project\src\main\java\com\humanchain\util\Hashing.java
 C:\Users\josep\Documents\cryptography-and-security-humanbank-project\src\main\java\com\humanchain\wallet\UserWallet.java
 C:\Users\josep\Documents\cryptography-and-security-humanbank-project\src\main\java\com\humanchain\wallet\WalletStorage.java

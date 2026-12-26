@@ -86,8 +86,10 @@ class ApplicationFlowTest {
         HumanChainApp forum = new HumanChainApp("forum-app", blockchain, FIXED_CLOCK, 60_000L);
         HumanChainApp voting = new HumanChainApp("voting-app", blockchain, FIXED_CLOCK, 60_000L);
 
-        RegistrationRequest aliceForumReq = aliceWallet.createRegistrationRequest("forum-app", blockchain);
-        RegistrationRequest aliceVotingReq = aliceWallet.createRegistrationRequest("voting-app", blockchain);
+        RegistrationRequest aliceForumReq = aliceWallet.createRegistrationRequest(
+                forum.createRegistrationChallenge(), blockchain);
+        RegistrationRequest aliceVotingReq = aliceWallet.createRegistrationRequest(
+                voting.createRegistrationChallenge(), blockchain);
 
         RegisteredAccount forumAccount = forum.register(aliceForumReq);
         RegisteredAccount votingAccount = voting.register(aliceVotingReq);
@@ -99,17 +101,58 @@ class ApplicationFlowTest {
         assertTrue(forum.isRegistered(forumAccount.nullifier()));
 
         // Second registration with same secret/nullifier in the same app is rejected
-        RegistrationRequest duplicateReq = aliceWallet.createRegistrationRequest("forum-app", blockchain);
+        RegistrationRequest duplicateReq = aliceWallet.createRegistrationRequest(
+                forum.createRegistrationChallenge(), blockchain);
         assertThrows(DuplicateNullifierException.class, () -> forum.register(duplicateReq));
 
-        // Fabricating a different nullifier with the same commitment in the same app is also rejected
-        RegistrationRequest spoofedNullifier = new RegistrationRequest(
-                aliceForumReq.commitment(),
-                aliceForumReq.inclusionProof(),
-                "f".repeat(64),
-                aliceForumReq.authPublicKey());
-        assertThrows(DuplicateNullifierException.class, () -> forum.register(spoofedNullifier));
+        // Replaying a consumed registration nonce is rejected
+        assertThrows(MembershipProofException.class, () -> forum.register(aliceForumReq));
+
         assertEquals(1, forum.accountCount());
+    }
+
+    @Test
+    void botWithoutIdentityKeyCannotHijackPublicCommitmentOnChain() {
+        HumanChainApp forum = new HumanChainApp("forum-app", blockchain, FIXED_CLOCK, 60_000L);
+        UserWallet botWallet = UserWallet.generate();
+
+        MerkleInclusionProof aliceProof = blockchain.generateInclusionProof(aliceWallet.getCommitment()).orElseThrow();
+        RegistrationChallenge botChallenge = forum.createRegistrationChallenge();
+
+        // Attempt 1: bot pairs Alice's commitment with the bot's own identity key & signature
+        RegistrationRequest spoofedIdentity = new RegistrationRequest(
+                aliceWallet.getCommitment(),
+                aliceProof,
+                botWallet.generateNullifier("forum-app"),
+                botWallet.getOrCreateAppPublicKey("forum-app"),
+                botWallet.getIdentityPublicKey(),
+                botWallet.getRevocationHash(),
+                botChallenge.nonce(),
+                new byte[64]);
+        assertThrows(MembershipProofException.class, () -> forum.register(spoofedIdentity));
+
+        // Attempt 2: bot supplies Alice's real identity public key & revocation hash, but fake signature
+        RegistrationChallenge botChallenge2 = forum.createRegistrationChallenge();
+        RegistrationRequest forgedOwnershipSig = new RegistrationRequest(
+                aliceWallet.getCommitment(),
+                aliceProof,
+                botWallet.generateNullifier("forum-app"),
+                botWallet.getOrCreateAppPublicKey("forum-app"),
+                aliceWallet.getIdentityPublicKey(),
+                aliceWallet.getRevocationHash(),
+                botChallenge2.nonce(),
+                new byte[64]);
+        assertThrows(MembershipProofException.class, () -> forum.register(forgedOwnershipSig));
+
+        // True owner Alice is NOT locked out and can still register & authenticate
+        RegistrationRequest aliceReq = aliceWallet.createRegistrationRequest(
+                forum.createRegistrationChallenge(), blockchain);
+        forum.register(aliceReq);
+        AuthChallenge authChallenge = forum.createChallenge(aliceReq.nullifier());
+        assertTrue(forum.verifyChallengeResponse(aliceWallet.signChallenge(authChallenge)));
+        assertEquals(1, forum.accountCount());
+
+        botWallet.destroy();
     }
 
     @Test
@@ -117,8 +160,10 @@ class ApplicationFlowTest {
         HumanChainApp forum = new HumanChainApp("forum-app", blockchain, FIXED_CLOCK, 60_000L);
         HumanChainApp voting = new HumanChainApp("voting-app", blockchain, FIXED_CLOCK, 60_000L);
 
-        RegistrationRequest aliceForumReq = aliceWallet.createRegistrationRequest("forum-app", blockchain);
-        RegistrationRequest aliceVotingReq = aliceWallet.createRegistrationRequest("voting-app", blockchain);
+        RegistrationRequest aliceForumReq = aliceWallet.createRegistrationRequest(
+                forum.createRegistrationChallenge(), blockchain);
+        RegistrationRequest aliceVotingReq = aliceWallet.createRegistrationRequest(
+                voting.createRegistrationChallenge(), blockchain);
         forum.register(aliceForumReq);
         voting.register(aliceVotingReq);
 
@@ -148,22 +193,28 @@ class ApplicationFlowTest {
         assertThrows(IllegalStateException.class, () -> bobWallet.signChallenge(challenge3));
 
         // Even after Bob registers on forum-app with his own key, he cannot sign Alice's challenge
-        RegistrationRequest bobForumReq = bobWallet.createRegistrationRequest("forum-app", blockchain);
+        RegistrationRequest bobForumReq = bobWallet.createRegistrationRequest(
+                forum.createRegistrationChallenge(), blockchain);
         forum.register(bobForumReq);
         assertThrows(IllegalArgumentException.class, () -> bobWallet.signChallenge(challenge3));
 
-        // Even if Bob signs Alice's nonce using his own account's key and swaps the nullifier,
-        // the server rejects the response because Alice's public key does not verify it
+        // Swapping nullifier with Bob's signature fails verification against Alice's public key
         AuthChallenge bobChallenge = forum.createChallenge(bobForumReq.nullifier());
         AuthResponse bobResp = bobWallet.signChallenge(bobChallenge);
         AuthResponse spoofedAliceResp = new AuthResponse(
                 challenge3.appId(), challenge3.nullifier(), challenge3.nonce(), bobResp.signature());
         assertFalse(forum.verifyChallengeResponse(spoofedAliceResp));
 
-        // Expired challenge fails
+        // Expired login & registration challenges fail
         MutableClock mutableClock = new MutableClock(BASE_INSTANT);
         HumanChainApp expiringApp = new HumanChainApp("expiring-app", blockchain, mutableClock, 5_000L);
-        RegistrationRequest aliceExpReq = aliceWallet.createRegistrationRequest("expiring-app", blockchain);
+        RegistrationChallenge expiredRegChallenge = expiringApp.createRegistrationChallenge();
+        RegistrationRequest expiredRegReq = aliceWallet.createRegistrationRequest(expiredRegChallenge, blockchain);
+        mutableClock.advance(Duration.ofSeconds(10));
+        assertThrows(MembershipProofException.class, () -> expiringApp.register(expiredRegReq));
+
+        RegistrationRequest aliceExpReq = aliceWallet.createRegistrationRequest(
+                expiringApp.createRegistrationChallenge(), blockchain);
         expiringApp.register(aliceExpReq);
 
         AuthChallenge expChallenge = expiringApp.createChallenge(aliceExpReq.nullifier());
@@ -179,30 +230,43 @@ class ApplicationFlowTest {
         // Unregistered wallet (never mined into blockchain) cannot generate a valid proof
         UserWallet ghostWallet = UserWallet.generate();
         assertThrows(MembershipProofException.class,
-                () -> ghostWallet.createRegistrationRequest("forum-app", blockchain));
+                () -> ghostWallet.createRegistrationRequest(forum.createRegistrationChallenge(), blockchain));
 
         // Reusing Alice's Merkle proof with an invented commitment fails verification
         MerkleInclusionProof aliceProof = blockchain.generateInclusionProof(aliceWallet.getCommitment()).orElseThrow();
-        RegistrationRequest fakeCommitmentReq = new RegistrationRequest(
+        RegistrationChallenge c1 = forum.createRegistrationChallenge();
+        RegistrationRequest ghostReq = new RegistrationRequest(
                 ghostWallet.getCommitment(),
                 aliceProof,
                 ghostWallet.generateNullifier("forum-app"),
-                ghostWallet.getOrCreateAppPublicKey("forum-app"));
-        assertThrows(MembershipProofException.class, () -> forum.register(fakeCommitmentReq));
+                ghostWallet.getOrCreateAppPublicKey("forum-app"),
+                ghostWallet.getIdentityPublicKey(),
+                ghostWallet.getRevocationHash(),
+                c1.nonce(),
+                new byte[64]);
+        assertThrows(MembershipProofException.class, () -> forum.register(ghostReq));
 
-        // Tampered Merkle proof step fails verification
-        MerkleStep originalStep = aliceProof.steps().get(0);
+        // Tampered Merkle proof step fails verification even with a valid ownership signature
+        RegistrationRequest validReq = aliceWallet.createRegistrationRequest(
+                forum.createRegistrationChallenge(), blockchain);
+        MerkleStep originalStep = validReq.inclusionProof().steps().get(0);
         MerkleInclusionProof tamperedProof = new MerkleInclusionProof(
-                aliceProof.blockIndex(),
-                aliceProof.merkleRoot(),
+                validReq.inclusionProof().blockIndex(),
+                validReq.inclusionProof().merkleRoot(),
                 List.of(new MerkleStep("0".repeat(64), originalStep.siblingDirection())));
         RegistrationRequest tamperedReq = new RegistrationRequest(
-                aliceWallet.getCommitment(),
+                validReq.commitment(),
                 tamperedProof,
-                aliceWallet.generateNullifier("forum-app"),
-                aliceWallet.getOrCreateAppPublicKey("forum-app"));
+                validReq.nullifier(),
+                validReq.authPublicKey(),
+                validReq.identityPublicKey(),
+                validReq.revocationHash(),
+                validReq.registrationNonce(),
+                validReq.ownershipSignature());
         assertThrows(MembershipProofException.class, () -> forum.register(tamperedReq));
         assertEquals(0, forum.accountCount());
+
+        ghostWallet.destroy();
     }
 
     private static final class MutableClock extends Clock {

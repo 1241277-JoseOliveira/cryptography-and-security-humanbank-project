@@ -375,8 +375,10 @@ public class ExplorerCLI {
         HumanChainApp forumApp = new HumanChainApp("forum-app", gatedChain);
         HumanChainApp votingApp = new HumanChainApp("voting-app", gatedChain);
 
-        RegistrationRequest forumReq = anaWallet.createRegistrationRequest("forum-app", gatedChain);
-        RegistrationRequest votingReq = anaWallet.createRegistrationRequest("voting-app", gatedChain);
+        RegistrationRequest forumReq = anaWallet.createRegistrationRequest(
+                forumApp.createRegistrationChallenge(), gatedChain);
+        RegistrationRequest votingReq = anaWallet.createRegistrationRequest(
+                votingApp.createRegistrationChallenge(), gatedChain);
 
         forumApp.register(forumReq);
         votingApp.register(votingReq);
@@ -386,7 +388,8 @@ public class ExplorerCLI {
                 + "... | voting=" + votingReq.nullifier().substring(0, 12) + "...");
 
         try {
-            forumApp.register(anaWallet.createRegistrationRequest("forum-app", gatedChain));
+            forumApp.register(anaWallet.createRegistrationRequest(
+                    forumApp.createRegistrationChallenge(), gatedChain));
         } catch (DuplicateNullifierException e) {
             out.println("2) Duplicate app registration blocked: " + e.getMessage());
         }
@@ -398,7 +401,7 @@ public class ExplorerCLI {
 
         UserWallet ghost = UserWallet.generate();
         try {
-            ghost.createRegistrationRequest("forum-app", gatedChain);
+            ghost.createRegistrationRequest(forumApp.createRegistrationChallenge(), gatedChain);
         } catch (MembershipProofException e) {
             out.println("5) Unregistered human blocked: " + e.getMessage());
         } finally {
@@ -459,13 +462,12 @@ public class ExplorerCLI {
         wallet.registerOn(singleChain);
         singleChain.mineBlock();
 
-        revocations.bindRevocationHash(wallet.getCommitment(), wallet.getRevocationHash());
         boolean revoked = wallet.revokeOn(revocations);
         HumanChainApp app = new HumanChainApp(
                 "forum-app", singleChain, java.time.Clock.systemUTC(), 60_000L, revocations);
         boolean blockedAfterRevoke = false;
         try {
-            app.register(wallet.createRegistrationRequest("forum-app", singleChain));
+            app.register(wallet.createRegistrationRequest(app.createRegistrationChallenge(), singleChain));
         } catch (MembershipProofException e) {
             blockedAfterRevoke = true;
         }

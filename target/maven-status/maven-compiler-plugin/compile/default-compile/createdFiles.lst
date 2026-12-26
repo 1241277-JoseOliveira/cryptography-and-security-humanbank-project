@@ -1,9 +1,11 @@
+com\humanchain\util\CommitmentFormat.class
 com\humanchain\app\RegistrationRequest.class
 com\humanchain\chain\ProofOfWork$MiningBenchmarkResult.class
 com\humanchain\security\AttackDemonstrations$UserDocPair.class
 com\humanchain\wallet\UserWallet.class
 com\humanchain\app\RegisteredAccount.class
 com\humanchain\issuer\CredentialVerifier.class
+com\humanchain\app\RegistrationChallenge.class
 com\humanchain\chain\MerkleStep$Direction.class
 com\humanchain\issuer\RsaPrivateKey.class
 com\humanchain\chain\ValidationResult.class
@@ -12,6 +14,7 @@ com\humanchain\util\Hashing.class
 com\humanchain\wallet\WalletStorage$ParsedWalletFile.class
 com\humanchain\issuer\RsaBlindSignature.class
 com\humanchain\app\AuthResponse.class
+com\humanchain\chain\CommitmentEntry.class
 com\humanchain\chain\MerkleStep.class
 com\humanchain\issuer\CredentialIssuer.class
 com\humanchain\issuer\RsaPublicKey.class
