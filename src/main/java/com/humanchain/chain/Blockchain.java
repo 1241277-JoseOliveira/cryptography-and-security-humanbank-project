@@ -1,6 +1,7 @@
 package com.humanchain.chain;
 
 import com.humanchain.issuer.CredentialVerifier;
+import com.humanchain.issuer.MultiIssuerRegistry;
 import com.humanchain.issuer.RsaPublicKey;
 import com.humanchain.issuer.SignedCredential;
 import com.humanchain.util.Hashing;
@@ -22,21 +23,35 @@ public class Blockchain {
     private final Set<String> registeredCommitments = new HashSet<>();
     private final int difficulty;
     private final RsaPublicKey trustedIssuerPublicKey;
+    private final MultiIssuerRegistry multiIssuerRegistry;
 
     public Blockchain(int difficulty) {
-        this(difficulty, null);
+        this(difficulty, null, null);
     }
 
     /**
      * Creates a blockchain that requires a valid signature from {@code trustedIssuerPublicKey}
-     * for every registered commitment (US-12).
+     * for every registered commitment.
      */
     public Blockchain(int difficulty, RsaPublicKey trustedIssuerPublicKey) {
+        this(difficulty, trustedIssuerPublicKey, null);
+    }
+
+    /**
+     * Creates a blockchain that requires a {@code k-of-n} approval quorum from multiple independent
+     * trusted issuers for every registered commitment.
+     */
+    public Blockchain(int difficulty, MultiIssuerRegistry multiIssuerRegistry) {
+        this(difficulty, null, Objects.requireNonNull(multiIssuerRegistry, "multiIssuerRegistry"));
+    }
+
+    private Blockchain(int difficulty, RsaPublicKey trustedIssuerPublicKey, MultiIssuerRegistry multiIssuerRegistry) {
         if (difficulty < 0) {
             throw new IllegalArgumentException("The difficulty can't be negative.");
         }
         this.difficulty = difficulty;
         this.trustedIssuerPublicKey = trustedIssuerPublicKey;
+        this.multiIssuerRegistry = multiIssuerRegistry;
 
         Block genesis = new Block(0, GENESIS_TIMESTAMP, GENESIS_PREVIOUS_HASH, List.of());
         ProofOfWork.mine(genesis, difficulty);
@@ -44,14 +59,15 @@ public class Blockchain {
     }
 
     /**
-     * Low-level helper used by Epic A tests and standalone blockchain explorer mode.
-     * When a trusted issuer public key is configured, callers must use
-     * {@link #registerCommitment(String, SignedCredential)} instead.
+     * Low-level helper for standalone blockchain exploration and unit tests.
+     * When a trusted issuer or multi-issuer quorum is configured, callers must use
+     * {@link #registerCommitment(String, SignedCredential)} or
+     * {@link #registerCommitmentWithQuorum(String, List)} instead.
      */
     public void addCommitment(String commitment) {
-        if (trustedIssuerPublicKey != null) {
+        if (trustedIssuerPublicKey != null || multiIssuerRegistry != null) {
             throw new IllegalStateException(
-                    "Trusted issuer is configured; use registerCommitment(commitment, credential).");
+                    "Trusted issuer policy is configured; use registerCommitment(...) with valid credentials.");
         }
         if (commitment == null || commitment.isBlank()) {
             throw new IllegalArgumentException("Commitment cannot be null or blank.");
@@ -64,10 +80,14 @@ public class Blockchain {
 
     /**
      * Registers a commitment accompanied by a valid blind-signed credential issued for that exact
-     * commitment by the configured trusted issuer (US-12). Rejects invalid signatures, mismatched
+     * commitment by the configured trusted issuer. Rejects invalid signatures, mismatched
      * payloads, credentials from untrusted issuers, and duplicate commitments (pending or mined).
      */
     public void registerCommitment(String commitment, SignedCredential credential) {
+        if (multiIssuerRegistry != null) {
+            throw new IllegalStateException(
+                    "Multi-issuer quorum is configured; use registerCommitmentWithQuorum(commitment, credentials).");
+        }
         if (trustedIssuerPublicKey == null) {
             throw new IllegalStateException(
                     "No trusted issuer public key configured on this blockchain.");
@@ -94,12 +114,40 @@ public class Blockchain {
         pending.add(commitment);
     }
 
+    /**
+     * Registers a commitment approved by a {@code k-of-n} quorum of distinct independent issuers.
+     */
+    public void registerCommitmentWithQuorum(String commitment, List<SignedCredential> credentials) {
+        if (multiIssuerRegistry == null) {
+            throw new IllegalStateException(
+                    "No multi-issuer registry configured on this blockchain.");
+        }
+        if (commitment == null || commitment.isBlank()) {
+            throw new InvalidCredentialException("Commitment cannot be null or blank.");
+        }
+        if (!multiIssuerRegistry.verifyQuorum(commitment, credentials)) {
+            throw new InvalidCredentialException(
+                    "Commitment does not meet the required multi-issuer quorum ("
+                            + multiIssuerRegistry.getRequiredApprovals() + "-of-"
+                            + multiIssuerRegistry.getTotalIssuers() + ").");
+        }
+        if (!registeredCommitments.add(commitment)) {
+            throw new DuplicateCommitmentException(
+                    "Commitment is already registered on the blockchain.");
+        }
+        pending.add(commitment);
+    }
+
     public boolean containsCommitment(String commitment) {
         return commitment != null && registeredCommitments.contains(commitment);
     }
 
     public Optional<RsaPublicKey> getTrustedIssuerPublicKey() {
         return Optional.ofNullable(trustedIssuerPublicKey);
+    }
+
+    public Optional<MultiIssuerRegistry> getMultiIssuerRegistry() {
+        return Optional.ofNullable(multiIssuerRegistry);
     }
 
     public Block mineBlock() {

@@ -27,6 +27,9 @@ class ExplorerCLITest {
                 "demo-issuer",
                 "demo-wallet",
                 "demo-app",
+                "demo-attacks",
+                "demo-metrics 100",
+                "demo-extras",
                 "exit") + "\n";
 
         ByteArrayOutputStream baos = new ByteArrayOutputStream();
@@ -47,6 +50,15 @@ class ExplorerCLITest {
         assertTrue(output.contains("Encrypted wallet saved & restored (commitment matches): true"));
         assertTrue(output.contains("Ed25519 challenge-response accepted: true"));
         assertTrue(output.contains("Replayed response rejected:          true"));
+        assertTrue(output.contains("[ATK-01] Sybil Attack"));
+        assertTrue(output.contains("[ATK-02] Replay Attack"));
+        assertTrue(output.contains("[ATK-03] Chain Tampering Attack"));
+        assertTrue(output.contains("[ATK-04] Forged / Reused Credential Attack"));
+        assertTrue(output.contains("[ATK-05] Malicious Issuer Attack"));
+        assertTrue(output.contains("[ATK-06] Credential Selling"));
+        assertTrue(output.contains("Scalability Metrics (PoW difficulty="));
+        assertTrue(output.contains("Anonymous revocation succeeded:                true"));
+        assertTrue(output.contains("Two distinct issuers accepted:                 true"));
     }
 }
 

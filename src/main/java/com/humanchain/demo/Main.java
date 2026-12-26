@@ -23,6 +23,9 @@ public class Main {
             cli.executeCommand("demo-issuer");
             cli.executeCommand("demo-wallet");
             cli.executeCommand("demo-app");
+            cli.executeCommand("demo-attacks");
+            cli.executeCommand("demo-metrics");
+            cli.executeCommand("demo-extras");
             return;
         }
         cli.run();

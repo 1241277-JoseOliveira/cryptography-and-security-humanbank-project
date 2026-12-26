@@ -6,6 +6,7 @@ import com.humanchain.app.MembershipProofException;
 import com.humanchain.app.RegistrationRequest;
 import com.humanchain.chain.Blockchain;
 import com.humanchain.chain.MerkleInclusionProof;
+import com.humanchain.chain.RevocationRegistry;
 import com.humanchain.issuer.CredentialVerifier;
 import com.humanchain.issuer.RsaBlindSignature;
 import com.humanchain.issuer.RsaPublicKey;
@@ -32,9 +33,9 @@ import java.util.Objects;
 import java.util.Optional;
 
 /**
- * Local user wallet holding the high-entropy secret, its public commitment {@code H(secret)} (US-11),
- * and the optional unblinded issuer credential (US-12). The raw secret never leaves the wallet
- * except inside encrypted storage produced by {@link WalletStorage} (US-13).
+ * Local user wallet holding the high-entropy secret, its public commitment {@code H(secret)},
+ * and the optional unblinded issuer credential. The raw secret never leaves the wallet
+ * except inside encrypted storage produced by {@link WalletStorage}.
  */
 public final class UserWallet {
 
@@ -43,6 +44,8 @@ public final class UserWallet {
             "humanchain:commitment:v1:".getBytes(StandardCharsets.UTF_8);
     private static final byte[] NULLIFIER_DOMAIN_PREFIX =
             "humanchain:nullifier:v1:".getBytes(StandardCharsets.UTF_8);
+    private static final byte[] REVOKE_SECRET_DOMAIN_PREFIX =
+            "humanchain:revoke-secret:v1:".getBytes(StandardCharsets.UTF_8);
     private static final String AUTH_KEY_ALGORITHM = "Ed25519";
     private static final SecureRandom SECURE_RANDOM = new SecureRandom();
 
@@ -163,7 +166,7 @@ public final class UserWallet {
     }
 
     /**
-     * Submits this wallet's public commitment and signed credential to the blockchain registry (US-12).
+     * Submits this wallet's public commitment and signed credential to the blockchain registry.
      * The raw secret never leaves the wallet.
      */
     public void registerOn(Blockchain blockchain) {
@@ -190,7 +193,7 @@ public final class UserWallet {
     }
 
     /**
-     * Derives a deterministic, unlinkable per-application nullifier {@code H(secret || appId)} (US-14).
+     * Derives a deterministic, unlinkable per-application nullifier {@code H(secret || appId)}.
      * Length-prefixing {@code appId} eliminates boundary ambiguity across inputs.
      */
     public String generateNullifier(String appId) {
@@ -227,8 +230,8 @@ public final class UserWallet {
 
     /**
      * Builds a public {@link RegistrationRequest} for an application containing the commitment,
-     * its Merkle inclusion proof from the blockchain (US-17), the app-scoped nullifier (US-14),
-     * and the app-scoped Ed25519 public key (US-16).
+     * its Merkle inclusion proof from the blockchain, the app-scoped nullifier,
+     * and the app-scoped Ed25519 public key.
      */
     public RegistrationRequest createRegistrationRequest(String appId, Blockchain blockchain) {
         ensureActive();
@@ -244,7 +247,7 @@ public final class UserWallet {
 
     /**
      * Signs an application's single-use authentication challenge using the wallet's app-scoped
-     * Ed25519 private key without revealing the private key or human secret (US-16).
+     * Ed25519 private key without revealing the private key or human secret.
      */
     public AuthResponse signChallenge(AuthChallenge challenge) {
         ensureActive();
@@ -269,6 +272,47 @@ public final class UserWallet {
                     challenge.appId(), challenge.nullifier(), challenge.nonce(), signature);
         } catch (GeneralSecurityException e) {
             throw new IllegalStateException("Failed to sign authentication challenge.", e);
+        }
+    }
+
+    /**
+     * Returns the public revocation commitment hash derived from a domain-separated revocation
+     * sub-secret so this wallet can later revoke itself anonymously without exposing {@code secret}
+     * or contacting the issuer.
+     */
+    public String getRevocationHash() {
+        ensureActive();
+        byte[] revocationSecret = deriveRevocationSecret();
+        try {
+            return RevocationRegistry.computeRevocationHash(revocationSecret);
+        } finally {
+            Arrays.fill(revocationSecret, (byte) 0);
+        }
+    }
+
+    /**
+     * Anonymously revokes this wallet's commitment in the given {@link RevocationRegistry}.
+     * Reveals only the domain-separated revocation sub-secret — never the main wallet secret.
+     */
+    public boolean revokeOn(RevocationRegistry registry) {
+        ensureActive();
+        Objects.requireNonNull(registry, "registry");
+        byte[] revocationSecret = deriveRevocationSecret();
+        try {
+            return registry.revoke(commitment, revocationSecret);
+        } finally {
+            Arrays.fill(revocationSecret, (byte) 0);
+        }
+    }
+
+    private byte[] deriveRevocationSecret() {
+        byte[] input = new byte[REVOKE_SECRET_DOMAIN_PREFIX.length + secret.length];
+        try {
+            System.arraycopy(REVOKE_SECRET_DOMAIN_PREFIX, 0, input, 0, REVOKE_SECRET_DOMAIN_PREFIX.length);
+            System.arraycopy(secret, 0, input, REVOKE_SECRET_DOMAIN_PREFIX.length, secret.length);
+            return Hashing.sha256Bytes(input);
+        } finally {
+            Arrays.fill(input, (byte) 0);
         }
     }
 

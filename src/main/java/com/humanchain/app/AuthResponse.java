@@ -5,7 +5,7 @@ import java.util.HexFormat;
 import java.util.Objects;
 
 /**
- * Signed response proving possession of the account's Ed25519 private key for a challenge nonce (US-16).
+ * Signed response proving possession of the account's Ed25519 private key for a challenge nonce.
  */
 public record AuthResponse(
         String appId,

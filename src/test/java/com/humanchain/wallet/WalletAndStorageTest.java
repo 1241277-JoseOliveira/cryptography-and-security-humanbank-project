@@ -59,8 +59,8 @@ class WalletAndStorageTest {
     @Test
     void walletBindsBlindCredentialToItsCommitmentAndRejectsMismatch() {
         DocumentRegistry registry = new DocumentRegistry();
-        SimulatedDocument alice = new SimulatedDocument("Alice Simulada", "PT-SIM-201", TODAY.plusYears(2));
-        SimulatedDocument bob = new SimulatedDocument("Bob Simulado", "PT-SIM-202", TODAY.plusYears(2));
+        SimulatedDocument alice = new SimulatedDocument("Alice Fictional", "PT-SIM-201", TODAY.plusYears(2));
+        SimulatedDocument bob = new SimulatedDocument("Bob Fictional", "PT-SIM-202", TODAY.plusYears(2));
         registry.registerDocument(alice);
         registry.registerDocument(bob);
         CredentialIssuer issuer = new CredentialIssuer(registry, FIXED_CLOCK);
@@ -94,7 +94,7 @@ class WalletAndStorageTest {
     @Test
     void encryptedWalletRoundTripsSecretAndCredentialWithoutExposingPlaintext() throws Exception {
         DocumentRegistry registry = new DocumentRegistry();
-        SimulatedDocument alice = new SimulatedDocument("Alice Simulada", "PT-SIM-301", TODAY.plusYears(2));
+        SimulatedDocument alice = new SimulatedDocument("Alice Fictional", "PT-SIM-301", TODAY.plusYears(2));
         registry.registerDocument(alice);
         CredentialIssuer issuer = new CredentialIssuer(registry, FIXED_CLOCK);
 

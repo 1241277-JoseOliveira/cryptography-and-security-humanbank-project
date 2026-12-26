@@ -4,7 +4,7 @@ import java.security.PublicKey;
 import java.util.Objects;
 
 /**
- * Represents a human account registered in a specific application (US-15).
+ * Represents a human account registered in a specific application.
  */
 public record RegisteredAccount(
         String nullifier,

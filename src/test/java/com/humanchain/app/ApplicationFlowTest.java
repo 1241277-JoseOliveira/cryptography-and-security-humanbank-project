@@ -41,8 +41,8 @@ class ApplicationFlowTest {
     @BeforeEach
     void setUp() {
         registry = new DocumentRegistry();
-        SimulatedDocument alice = new SimulatedDocument("Alice Simulada", "PT-SIM-501", TODAY.plusYears(2));
-        SimulatedDocument bob = new SimulatedDocument("Bob Simulado", "PT-SIM-502", TODAY.plusYears(2));
+        SimulatedDocument alice = new SimulatedDocument("Alice Fictional", "PT-SIM-501", TODAY.plusYears(2));
+        SimulatedDocument bob = new SimulatedDocument("Bob Fictional", "PT-SIM-502", TODAY.plusYears(2));
         registry.registerDocument(alice);
         registry.registerDocument(bob);
 

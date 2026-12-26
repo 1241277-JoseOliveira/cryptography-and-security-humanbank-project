@@ -1,4 +1,4 @@
 -------------------------------------------------------------------------------
 Test set: com.humanchain.chain.CommitmentRegistrationTest
 -------------------------------------------------------------------------------
-Tests run: 5, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 2.416 s -- in com.humanchain.chain.CommitmentRegistrationTest
+Tests run: 5, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 1.702 s -- in com.humanchain.chain.CommitmentRegistrationTest

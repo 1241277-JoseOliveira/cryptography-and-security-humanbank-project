@@ -36,8 +36,8 @@ class CommitmentRegistrationTest {
     @BeforeEach
     void setUp() {
         registry = new DocumentRegistry();
-        alice = new SimulatedDocument("Alice Simulada", "PT-SIM-401", TODAY.plusYears(2));
-        bob = new SimulatedDocument("Bob Simulado", "PT-SIM-402", TODAY.plusYears(2));
+        alice = new SimulatedDocument("Alice Fictional", "PT-SIM-401", TODAY.plusYears(2));
+        bob = new SimulatedDocument("Bob Fictional", "PT-SIM-402", TODAY.plusYears(2));
         registry.registerDocument(alice);
         registry.registerDocument(bob);
 

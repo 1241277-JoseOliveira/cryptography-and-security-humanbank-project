@@ -14,7 +14,7 @@ import java.util.Set;
  * Simulates the trusted credential issuer that validates fictional citizen documents,
  * prevents duplicate issuance per person, and signs credentials blindly via RSA.
  *
- * <p><strong>Privacy Design &amp; Impact (US-08):</strong> To enforce one credential per document
+ * <p><strong>Privacy Design &amp; Impact:</strong> To enforce one credential per document
  * without maintaining a database of personal identities linked to credentials, the issuer stores
  * only {@code SHA-256("doc-id:" + normalizedDocumentNumber)} in {@code issuedDocumentHashes}.
  * Name, expiry date, and plaintext document numbers are never persisted in the issuance set, and

@@ -25,7 +25,7 @@ import java.util.Map;
 import java.util.Objects;
 
 /**
- * Encrypts and decrypts a {@link UserWallet} using a password-derived AES-256-GCM key (US-13).
+ * Encrypts and decrypts a {@link UserWallet} using a password-derived AES-256-GCM key.
  *
  * <p>Parameters:
  * <ul>

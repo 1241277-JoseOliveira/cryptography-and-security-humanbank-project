@@ -57,7 +57,7 @@ class BlockchainValidationTest {
     @Test
     void replacingABlockWithAFullyMinedFakeBreaksTheNextLink() {
         List<Block> blocks = blockchain.blocksForTesting();
-        Block fake = new Block(1, 1L, blocks.get(0).getHash(), List.of("falso"));
+        Block fake = new Block(1, 1L, blocks.get(0).getHash(), List.of("fake"));
         ProofOfWork.mine(fake, DIFFICULTY);
         blocks.set(1, fake);
 

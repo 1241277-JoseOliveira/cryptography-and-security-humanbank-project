@@ -2,7 +2,7 @@ package com.humanchain.issuer;
 
 /**
  * Application-side verifier checking that a presented credential carries a valid signature
- * from the expected trusted issuer (US-10).
+ * from the expected trusted issuer.
  */
 public final class CredentialVerifier {
 

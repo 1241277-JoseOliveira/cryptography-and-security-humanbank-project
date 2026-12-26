@@ -14,14 +14,20 @@ import com.humanchain.chain.MerkleInclusionProof;
 import com.humanchain.chain.MerkleStep;
 import com.humanchain.chain.MerkleTree;
 import com.humanchain.chain.ProofOfWork;
+import com.humanchain.chain.RevocationRegistry;
 import com.humanchain.chain.ValidationResult;
 import com.humanchain.issuer.CredentialIssuer;
 import com.humanchain.issuer.CredentialVerifier;
 import com.humanchain.issuer.DocumentRegistry;
 import com.humanchain.issuer.DuplicateCredentialException;
+import com.humanchain.issuer.MultiIssuerRegistry;
 import com.humanchain.issuer.RsaBlindSignature;
+import com.humanchain.issuer.RsaPublicKey;
 import com.humanchain.issuer.SignedCredential;
 import com.humanchain.issuer.SimulatedDocument;
+import com.humanchain.metrics.PerformanceMetrics;
+import com.humanchain.security.AttackDemonstrations;
+import com.humanchain.security.AttackReport;
 import com.humanchain.wallet.UserWallet;
 import com.humanchain.wallet.WalletStorageException;
 
@@ -34,15 +40,18 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 
 /**
- * Interactive command-line explorer for auditing the HumanChain blockchain (US-06),
- * generating/verifying Merkle inclusion proofs (US-05), benchmarking PoW (US-03),
- * and demonstrating Epic B blind credential issuance.
+ * Interactive command-line explorer for auditing the HumanChain blockchain,
+ * generating and verifying Merkle inclusion proofs, benchmarking Proof of Work,
+ * and running end-to-end demonstrations of issuance, wallet security, application
+ * authentication, security attacks, scalability metrics, and advanced extensions.
  */
 public class ExplorerCLI {
 
@@ -100,6 +109,9 @@ public class ExplorerCLI {
             case "demo-issuer" -> runIssuerDemo();
             case "demo-wallet" -> runWalletDemo();
             case "demo-app" -> runAppDemo();
+            case "demo-attacks" -> runAttacksDemo();
+            case "demo-metrics" -> runMetricsDemo(arg);
+            case "demo-extras" -> runExtrasDemo();
             case "exit", "quit" -> {
                 out.println("Exiting ExplorerCLI.");
                 return false;
@@ -118,11 +130,14 @@ public class ExplorerCLI {
                   validate           - Run full blockchain integrity validation
                   add <commitment>   - Queue a commitment into pending list
                   mine               - Mine a new block with pending commitments
-                  proof <commitment> - Generate & verify Merkle inclusion proof (US-05)
+                  proof <commitment> - Generate & verify Merkle inclusion proof
                   benchmark [max]    - Measure average PoW mining time (default max=4)
-                  demo-issuer        - Run Epic B blind credential issuance demonstration
-                  demo-wallet        - Run Epic C wallet, registration & encrypted storage demo
-                  demo-app           - Run Epic D nullifier, Merkle proof & challenge-response demo
+                  demo-issuer        - Run blind credential issuance demonstration
+                  demo-wallet        - Run wallet, registration & encrypted storage demo
+                  demo-app           - Run nullifier, Merkle proof & Ed25519 auth demo
+                  demo-attacks       - Run security attack demonstrations (ATK-01..ATK-06)
+                  demo-metrics [max] - Run scalability metrics for 10..10000 humans
+                  demo-extras        - Run anonymous revocation & multi-issuer quorum demo
                   help               - Show this menu
                   exit               - Quit""");
     }
@@ -245,7 +260,7 @@ public class ExplorerCLI {
     }
 
     private void runIssuerDemo() {
-        out.println("--- Epic B: Credential Issuance Demo (Fictional Documents & Blind RSA) ---");
+        out.println("--- Credential Issuance Demo (Fictional Documents & Blind RSA) ---");
         DocumentRegistry registry = DocumentRegistry.createSampleRegistry();
         CredentialIssuer issuer = new CredentialIssuer(registry);
 
@@ -283,7 +298,7 @@ public class ExplorerCLI {
     }
 
     private void runWalletDemo() {
-        out.println("--- Epic C: Wallet, Credential-Gated Registration & Encrypted Storage Demo ---");
+        out.println("--- Wallet, Credential-Gated Registration & Encrypted Storage Demo ---");
         DocumentRegistry registry = DocumentRegistry.createSampleRegistry();
         CredentialIssuer issuer = new CredentialIssuer(registry);
         Blockchain gatedChain = new Blockchain(1, issuer.getPublicKey());
@@ -344,7 +359,7 @@ public class ExplorerCLI {
     }
 
     private void runAppDemo() {
-        out.println("--- Epic D: Application Usage (Nullifiers, Merkle Proof & Ed25519 Auth) ---");
+        out.println("--- Application Usage Demo (Nullifiers, Merkle Proof & Ed25519 Auth) ---");
         DocumentRegistry registry = DocumentRegistry.createSampleRegistry();
         CredentialIssuer issuer = new CredentialIssuer(registry);
         Blockchain gatedChain = new Blockchain(1, issuer.getPublicKey());
@@ -390,5 +405,107 @@ public class ExplorerCLI {
             anaWallet.destroy();
             ghost.destroy();
         }
+    }
+
+    private void runAttacksDemo() {
+        out.println("--- Security Attack Demonstrations (ATK-01..ATK-06) ---");
+        for (AttackReport report : AttackDemonstrations.runAll()) {
+            out.println(report.format());
+            out.println();
+        }
+        out.println("Full threat analysis table: docs/THREAT_ANALYSIS.md");
+    }
+
+    private void runMetricsDemo(String arg) {
+        int maxScale = 10_000;
+        if (!arg.isEmpty()) {
+            try {
+                maxScale = Integer.parseInt(arg);
+                if (maxScale < 10) {
+                    out.println("Choose max scale >= 10 (e.g. 100, 1000, 10000).");
+                    return;
+                }
+            } catch (NumberFormatException e) {
+                out.println("Invalid max scale: " + arg);
+                return;
+            }
+        }
+        int finalMax = maxScale;
+        List<Integer> scales = PerformanceMetrics.DEFAULT_SCALES.stream()
+                .filter(s -> s <= finalMax)
+                .toList();
+        out.println("--- Scalability Metrics (PoW difficulty="
+                + PerformanceMetrics.DEFAULT_DIFFICULTY + ") ---");
+        List<PerformanceMetrics.ScaleMetric> metrics = PerformanceMetrics.measure(
+                scales, PerformanceMetrics.DEFAULT_DIFFICULTY);
+        out.print(PerformanceMetrics.formatMarkdownTable(metrics));
+        out.println("Full critical analysis & state of the art: docs/CRITICAL_ANALYSIS.md");
+    }
+
+    private void runExtrasDemo() {
+        out.println("--- Advanced Features Demo (Anonymous Revocation & Multi-Issuer Quorum) ---");
+        DocumentRegistry registry = DocumentRegistry.createSampleRegistry();
+        SimulatedDocument ana = registry.findByNumber("PT-SIM-0001").orElseThrow();
+
+        // Anonymous revocation
+        CredentialIssuer singleIssuer = new CredentialIssuer(registry);
+        Blockchain singleChain = new Blockchain(1, singleIssuer.getPublicKey());
+        RevocationRegistry revocations = new RevocationRegistry();
+
+        UserWallet wallet = UserWallet.generate();
+        RsaBlindSignature.BlindedRequest req = wallet.createBlindedRequest(singleIssuer.getPublicKey());
+        BigInteger blindSig = singleIssuer.issueBlindCredential(ana, req.blindedMessage());
+        wallet.receiveBlindSignature(blindSig, req, singleIssuer.getPublicKey());
+        wallet.registerOn(singleChain);
+        singleChain.mineBlock();
+
+        revocations.bindRevocationHash(wallet.getCommitment(), wallet.getRevocationHash());
+        boolean revoked = wallet.revokeOn(revocations);
+        HumanChainApp app = new HumanChainApp(
+                "forum-app", singleChain, java.time.Clock.systemUTC(), 60_000L, revocations);
+        boolean blockedAfterRevoke = false;
+        try {
+            app.register(wallet.createRegistrationRequest("forum-app", singleChain));
+        } catch (MembershipProofException e) {
+            blockedAfterRevoke = true;
+        }
+        out.println("1) Anonymous revocation succeeded:                " + revoked);
+        out.println("2) Revoked credential blocked by app:             " + blockedAfterRevoke);
+
+        // 2-of-3 multi-issuer quorum
+        CredentialIssuer i1 = new CredentialIssuer(registry);
+        CredentialIssuer i2 = new CredentialIssuer(registry);
+        CredentialIssuer i3 = new CredentialIssuer(registry);
+        Map<String, RsaPublicKey> trusted = new LinkedHashMap<>();
+        trusted.put("issuer-1", i1.getPublicKey());
+        trusted.put("issuer-2", i2.getPublicKey());
+        trusted.put("issuer-3", i3.getPublicKey());
+        MultiIssuerRegistry quorum = new MultiIssuerRegistry(trusted, 2);
+        Blockchain quorumChain = new Blockchain(1, quorum);
+
+        UserWallet qWallet = UserWallet.generate();
+        RsaBlindSignature.BlindedRequest r1 = qWallet.createBlindedRequest(i1.getPublicKey());
+        SignedCredential c1 = RsaBlindSignature.unblind(qWallet.getCommitment(),
+                i1.issueBlindCredential(ana, r1.blindedMessage()), r1.blindingFactor(), i1.getPublicKey());
+        RsaBlindSignature.BlindedRequest r2 = qWallet.createBlindedRequest(i2.getPublicKey());
+        SignedCredential c2 = RsaBlindSignature.unblind(qWallet.getCommitment(),
+                i2.issueBlindCredential(ana, r2.blindedMessage()), r2.blindingFactor(), i2.getPublicKey());
+
+        boolean singleRejected = false;
+        try {
+            quorumChain.registerCommitmentWithQuorum(qWallet.getCommitment(), List.of(c1));
+        } catch (InvalidCredentialException e) {
+            singleRejected = true;
+        }
+        quorumChain.registerCommitmentWithQuorum(qWallet.getCommitment(), List.of(c1, c2));
+        quorumChain.mineBlock();
+
+        out.println("3) Single issuer rejected in 2-of-3 quorum:       " + singleRejected);
+        out.println("4) Two distinct issuers accepted:                 "
+                + quorumChain.containsCommitment(qWallet.getCommitment()));
+        out.println("Full advanced topics docs (ZK & Post-Quantum): docs/ADVANCED_TOPICS.md");
+
+        wallet.destroy();
+        qWallet.destroy();
     }
 }

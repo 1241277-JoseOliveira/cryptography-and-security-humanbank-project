@@ -34,10 +34,10 @@ class CredentialIssuanceTest {
     @BeforeEach
     void setUp() {
         registry = new DocumentRegistry();
-        validAlice = new SimulatedDocument("Alice Simulada", "PT-SIM-101", TODAY.plusYears(2));
-        validBob = new SimulatedDocument("Bob Simulado", "PT-SIM-102", TODAY.plusYears(2));
-        validCarol = new SimulatedDocument("Carol Simulada", "PT-SIM-103", TODAY.plusYears(2));
-        expiredDoc = new SimulatedDocument("Eva Expirada", "PT-SIM-999", TODAY.minusDays(1));
+        validAlice = new SimulatedDocument("Alice Fictional", "PT-SIM-101", TODAY.plusYears(2));
+        validBob = new SimulatedDocument("Bob Fictional", "PT-SIM-102", TODAY.plusYears(2));
+        validCarol = new SimulatedDocument("Carol Fictional", "PT-SIM-103", TODAY.plusYears(2));
+        expiredDoc = new SimulatedDocument("Eva Expired", "PT-SIM-999", TODAY.minusDays(1));
 
         registry.registerDocument(validAlice);
         registry.registerDocument(validBob);
@@ -64,15 +64,15 @@ class CredentialIssuanceTest {
     void unknownMismatchedAndExpiredDocumentsAreRejected() {
         RsaBlindSignature.BlindedRequest req = RsaBlindSignature.blind("c1", issuer.getPublicKey());
 
-        SimulatedDocument unknown = new SimulatedDocument("Desconhecido", "PT-SIM-000", TODAY.plusYears(1));
+        SimulatedDocument unknown = new SimulatedDocument("Unknown Person", "PT-SIM-000", TODAY.plusYears(1));
         assertThrows(InvalidDocumentException.class,
                 () -> issuer.issueBlindCredential(unknown, req.blindedMessage()));
 
-        SimulatedDocument wrongName = new SimulatedDocument("Nome Errado", "PT-SIM-101", TODAY.plusYears(2));
+        SimulatedDocument wrongName = new SimulatedDocument("Wrong Name", "PT-SIM-101", TODAY.plusYears(2));
         assertThrows(InvalidDocumentException.class,
                 () -> issuer.issueBlindCredential(wrongName, req.blindedMessage()));
 
-        SimulatedDocument wrongExpiry = new SimulatedDocument("Alice Simulada", "PT-SIM-101", TODAY.plusYears(5));
+        SimulatedDocument wrongExpiry = new SimulatedDocument("Alice Fictional", "PT-SIM-101", TODAY.plusYears(5));
         assertThrows(InvalidDocumentException.class,
                 () -> issuer.issueBlindCredential(wrongExpiry, req.blindedMessage()));
 
@@ -88,7 +88,7 @@ class CredentialIssuanceTest {
         issuer.issueBlindCredential(validAlice, req1.blindedMessage());
 
         SimulatedDocument sameNumberDifferentCase = new SimulatedDocument(
-                "Alice Simulada", " pt-sim-101 ", TODAY.plusYears(2));
+                "Alice Fictional", " pt-sim-101 ", TODAY.plusYears(2));
         RsaBlindSignature.BlindedRequest req2 = RsaBlindSignature.blind("cred-2", issuer.getPublicKey());
 
         assertThrows(DuplicateCredentialException.class,

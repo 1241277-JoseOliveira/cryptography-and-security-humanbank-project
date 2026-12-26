@@ -1,6 +1,7 @@
 package com.humanchain.app;
 
 import com.humanchain.chain.Blockchain;
+import com.humanchain.chain.RevocationRegistry;
 import com.humanchain.util.Hashing;
 
 import java.security.GeneralSecurityException;
@@ -16,10 +17,10 @@ import java.util.Optional;
 import java.util.Set;
 
 /**
- * Verifier application accepting only unique, blockchain-registered humans (US-15, US-16, US-17).
+ * Verifier application accepting only unique, blockchain-registered humans.
  *
  * <p><strong>Privacy &amp; Non-ZK Limitation:</strong> Because full zero-knowledge proofs
- * (e.g. Semaphore, US-29) are out of scope for implementation, {@link #register(RegistrationRequest)}
+ * (e.g. Semaphore; see {@code docs/ADVANCED_TOPICS.md}) are not implemented, {@link #register(RegistrationRequest)}
  * verifies the Merkle inclusion proof directly against the submitted {@code commitment}. Consequently,
  * two <em>colluding</em> applications that share commitments could still correlate the same human
  * even though nullifiers and Ed25519 public keys are distinct and unlinkable per application.
@@ -36,6 +37,7 @@ public class HumanChainApp {
 
     private final String appId;
     private final Blockchain blockchain;
+    private final RevocationRegistry revocationRegistry;
     private final Clock clock;
     private final long challengeTtlMillis;
 
@@ -44,10 +46,19 @@ public class HumanChainApp {
     private final Map<String, AuthChallenge> pendingChallenges = new HashMap<>();
 
     public HumanChainApp(String appId, Blockchain blockchain) {
-        this(appId, blockchain, Clock.systemUTC(), DEFAULT_CHALLENGE_TTL_MILLIS);
+        this(appId, blockchain, Clock.systemUTC(), DEFAULT_CHALLENGE_TTL_MILLIS, null);
     }
 
     public HumanChainApp(String appId, Blockchain blockchain, Clock clock, long challengeTtlMillis) {
+        this(appId, blockchain, clock, challengeTtlMillis, null);
+    }
+
+    public HumanChainApp(
+            String appId,
+            Blockchain blockchain,
+            Clock clock,
+            long challengeTtlMillis,
+            RevocationRegistry revocationRegistry) {
         if (appId == null || appId.isBlank()) {
             throw new IllegalArgumentException("appId cannot be null or blank.");
         }
@@ -58,11 +69,12 @@ public class HumanChainApp {
         this.blockchain = Objects.requireNonNull(blockchain, "blockchain");
         this.clock = Objects.requireNonNull(clock, "clock");
         this.challengeTtlMillis = challengeTtlMillis;
+        this.revocationRegistry = revocationRegistry;
     }
 
     /**
      * Registers a human account after verifying Merkle membership against a published block root
-     * (US-17) and ensuring one account per nullifier/commitment in this application (US-15).
+     * and ensuring one account per nullifier/commitment in this application.
      */
     public RegisteredAccount register(RegistrationRequest request) {
         Objects.requireNonNull(request, "request");
@@ -77,6 +89,10 @@ public class HumanChainApp {
         if (!blockchain.verifyInclusionProof(request.commitment(), request.inclusionProof())) {
             throw new MembershipProofException(
                     "Invalid Merkle inclusion proof against the published blockchain root.");
+        }
+        if (revocationRegistry != null && revocationRegistry.isRevoked(request.commitment())) {
+            throw new MembershipProofException(
+                    "Commitment has been revoked and cannot register in '" + appId + "'.");
         }
         if (accountsByNullifier.containsKey(request.nullifier())) {
             throw new DuplicateNullifierException(
@@ -98,12 +114,17 @@ public class HumanChainApp {
     }
 
     /**
-     * Issues a fresh, single-use random challenge nonce for a registered account (US-16).
+     * Issues a fresh, single-use random challenge nonce for a registered account.
      */
     public AuthChallenge createChallenge(String nullifier) {
-        if (nullifier == null || !accountsByNullifier.containsKey(nullifier)) {
+        RegisteredAccount account = nullifier == null ? null : accountsByNullifier.get(nullifier);
+        if (account == null) {
             throw new IllegalArgumentException(
                     "Unknown nullifier for application '" + appId + "'.");
+        }
+        if (revocationRegistry != null && revocationRegistry.isRevoked(account.commitment())) {
+            throw new IllegalStateException(
+                    "Account credential has been revoked for application '" + appId + "'.");
         }
         byte[] nonce = new byte[NONCE_LENGTH_BYTES];
         SECURE_RANDOM.nextBytes(nonce);
@@ -114,7 +135,7 @@ public class HumanChainApp {
     }
 
     /**
-     * Verifies a signed challenge response and consumes its nonce so it cannot be replayed (US-16).
+     * Verifies a signed challenge response and consumes its nonce so it cannot be replayed.
      */
     public boolean verifyChallengeResponse(AuthResponse response) {
         if (response == null || !appId.equals(response.appId())) {
@@ -122,6 +143,9 @@ public class HumanChainApp {
         }
         RegisteredAccount account = accountsByNullifier.get(response.nullifier());
         if (account == null) {
+            return false;
+        }
+        if (revocationRegistry != null && revocationRegistry.isRevoked(account.commitment())) {
             return false;
         }
 

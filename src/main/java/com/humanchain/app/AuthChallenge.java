@@ -9,7 +9,7 @@ import java.util.HexFormat;
 import java.util.Objects;
 
 /**
- * Single-use random authentication challenge (nonce) issued by an application (US-16).
+ * Single-use random authentication challenge (nonce) issued by an application.
  */
 public record AuthChallenge(
         String appId,

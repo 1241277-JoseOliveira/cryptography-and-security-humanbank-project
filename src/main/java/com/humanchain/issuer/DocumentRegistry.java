@@ -53,9 +53,9 @@ public class DocumentRegistry {
         DocumentRegistry registry = new DocumentRegistry();
         LocalDate futureExpiry = LocalDate.now().plusYears(3);
         registry.registerDocument(new SimulatedDocument("Ana Fictional", "PT-SIM-0001", futureExpiry));
-        registry.registerDocument(new SimulatedDocument("Bruno Exemplo", "PT-SIM-0002", futureExpiry));
-        registry.registerDocument(new SimulatedDocument("Carla Teste", "PT-SIM-0003", futureExpiry));
-        registry.registerDocument(new SimulatedDocument("Diogo Expirado", "PT-SIM-0004", LocalDate.now().minusDays(1)));
+        registry.registerDocument(new SimulatedDocument("Bruno Sample", "PT-SIM-0002", futureExpiry));
+        registry.registerDocument(new SimulatedDocument("Carla Test", "PT-SIM-0003", futureExpiry));
+        registry.registerDocument(new SimulatedDocument("Diogo Expired", "PT-SIM-0004", LocalDate.now().minusDays(1)));
         return registry;
     }
 }
