@@ -49,6 +49,15 @@ public class Block {
         return new Block(index, timestamp, previousHash, entries, true);
     }
 
+    /** Restores a persisted block with its original nonce; derived roots and hash are recomputed. */
+    public static Block restore(int index, long timestamp, String previousHash,
+                                List<CommitmentEntry> entries, long nonce) {
+        Block block = new Block(index, timestamp, previousHash, entries, true);
+        block.nonce = nonce;
+        block.refreshHash();
+        return block;
+    }
+
     private Block(
             int index,
             long timestamp,

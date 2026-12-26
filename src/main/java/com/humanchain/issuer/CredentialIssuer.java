@@ -88,6 +88,12 @@ public class CredentialIssuer {
         return blindSignature;
     }
 
+    /** Issues a blind signature without document validation to demonstrate a compromised issuer. */
+    public BigInteger simulateMaliciousBlindIssuance(BigInteger blindedMessage) {
+        Objects.requireNonNull(blindedMessage, "blindedMessage");
+        return RsaBlindSignature.blindSign(blindedMessage, privateKey);
+    }
+
     public RsaPublicKey getPublicKey() {
         return publicKey;
     }

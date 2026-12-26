@@ -54,7 +54,15 @@ All services bind to `127.0.0.1`. If startup reports that a port is already in u
 
 To reopen a wallet after restarting the process, use its Wallet file ID and password in the wallet page. Application sessions end when the Java process stops, so sign in to the forum and voting app again.
 
-To reset the local data, use **Reset local data**, stop the process, and start it again. The reset clears files under `data/`; restarting rebuilds the local issuer and ledger state.
+To reset the local data, unlock a wallet and use **Reset local data**. This checks the request origin and active wallet session, removes the persisted files, and replaces the in-memory issuer, ledger, apps, and sessions immediately. If a damaged snapshot prevents startup, run `mvn compile exec:java '-Dexec.args=--reset-data'` from the project directory to remove the local data before starting the UI again.
+
+### How the web prototype is arranged
+
+The five ports are separate browser entry points, not five independent server processes. One Java process starts five JDK `HttpServer` listeners. They use shared in-memory Java objects for the issuer, ledger, wallet instances, application accounts, and poll state; they do not call each other over HTTP. The browser sends each request to the corresponding local port. This keeps the course demo small, but it does not model service isolation or a production wallet running on a separate device.
+
+The complete block data is saved in `data/chain.snapshot`: block index, timestamp, previous hash, nonce, commitments, issuer signatures, Merkle roots, and block hash. Startup restores those blocks and runs the normal chain audit instead of mining a replacement chain. `data/chain.entries` is checked against the restored blocks; missing or changed entries make startup fail instead of silently accepting a shortened ledger.
+
+The browser's sign-in link opens a wallet review page. That page names the destination and lists the public commitment, Merkle proof, app-specific nullifier and key, identity public key, revocation hash, nonce, and ownership signature. The user must click **Approve and sign in** before the wallet creates the registration proof and signs a login challenge. Each application uses a differently named cookie; the server maps it to the app nullifier for the current process. The session ends when the process stops, while the registered account remains persisted.
 
 ### CLI and complete demonstration
 

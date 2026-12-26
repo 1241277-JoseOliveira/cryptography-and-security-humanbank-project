@@ -62,6 +62,46 @@ public class Blockchain {
         chain.add(genesis);
     }
 
+    /** Recreates an audited chain from its complete persisted block snapshot without mining it again. */
+    public static Blockchain restore(int difficulty, RsaPublicKey trustedIssuerPublicKey, List<Block> blocks) {
+        Objects.requireNonNull(blocks, "blocks");
+        if (trustedIssuerPublicKey == null) {
+            throw new IllegalArgumentException("A trusted issuer key is required to restore the web registry.");
+        }
+        Blockchain restored = new Blockchain(difficulty, trustedIssuerPublicKey);
+        restored.chain.clear();
+        restored.registeredCommitments.clear();
+        for (Block block : blocks) {
+            restored.chain.add(Objects.requireNonNull(block, "block"));
+            for (CommitmentEntry entry : block.getEntries()) {
+                if (!restored.registeredCommitments.add(entry.commitment())) {
+                    throw new IllegalArgumentException("Persisted chain contains a duplicate commitment.");
+                }
+            }
+        }
+        ValidationResult result = restored.validate();
+        if (!result.valid()) {
+            throw new IllegalArgumentException("Persisted chain is invalid at block "
+                    + result.invalidBlockIndex() + ": " + result.reason());
+        }
+        return restored;
+    }
+
+    /** Returns an independent copy of the complete chain for isolated attack demonstrations. */
+    public Blockchain copyForSimulation() {
+        Blockchain copy = new Blockchain(difficulty, trustedIssuerPublicKey, multiIssuerRegistry);
+        copy.chain.clear();
+        copy.registeredCommitments.clear();
+        for (Block block : chain) {
+            Block blockCopy = Block.restore(block.getIndex(), block.getTimestamp(), block.getPreviousHash(),
+                    block.getEntries(), block.getNonce());
+            copy.chain.add(blockCopy);
+            blockCopy.getEntries().forEach(entry -> copy.registeredCommitments.add(entry.commitment()));
+        }
+        copy.pending.addAll(pending);
+        return copy;
+    }
+
     /**
      * Low-level helper for standalone blockchain exploration and unit tests.
      * When a trusted issuer or multi-issuer quorum is configured, callers must use

@@ -18,6 +18,10 @@ import com.humanchain.wallet.UserWallet;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
 import java.net.InetSocketAddress;
 import java.net.BindException;
 import java.net.URLDecoder;
@@ -25,6 +29,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.nio.file.Files;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -33,13 +38,13 @@ import java.util.concurrent.CopyOnWriteArrayList;
 /** Local, single-process web demonstration. Every listener is restricted to loopback. */
 public final class HumanChainWeb {
     private static final String DATA_DIR = "data";
-    private static final DocumentRegistry DOCUMENTS = DocumentRegistry.createSampleRegistry();
-    private static final RsaBlindSignature.RsaKeyPair ISSUER_KEYS = loadIssuerKeys();
-    private static final CredentialIssuer ISSUER = loadIssuer();
-    private static final Blockchain CHAIN = loadChain();
-    private static final RevocationRegistry REVOCATIONS = new RevocationRegistry();
-    private static final HumanChainApp FORUM = new HumanChainApp("forum", CHAIN, java.time.Clock.systemUTC(), 60_000, REVOCATIONS);
-    private static final HumanChainApp VOTING = new HumanChainApp("voting", CHAIN, java.time.Clock.systemUTC(), 60_000, REVOCATIONS);
+    private static DocumentRegistry DOCUMENTS;
+    private static RsaBlindSignature.RsaKeyPair ISSUER_KEYS;
+    private static CredentialIssuer ISSUER;
+    private static Blockchain CHAIN;
+    private static RevocationRegistry REVOCATIONS;
+    private static HumanChainApp FORUM;
+    private static HumanChainApp VOTING;
     private static final Map<String, String> sessions = new HashMap<>();
     private static final Map<String, UserWallet> wallets = new HashMap<>();
     private static final List<String> posts = new CopyOnWriteArrayList<>();
@@ -49,16 +54,7 @@ public final class HumanChainWeb {
     private static final List<HttpServer> servers = new ArrayList<>();
     private static final Object lock = new Object();
 
-    static {
-        loadLines("forum.accounts").forEach(line -> restoreAccount(FORUM, line));
-        loadLines("voting.accounts").forEach(line -> restoreAccount(VOTING, line));
-        loadLines("revocations").forEach(REVOCATIONS::restoreRevokedCommitment);
-        posts.addAll(loadLines("forum.posts"));
-        for (String line : loadLines("votes")) {
-            String[] parts = line.split("\\|", 2);
-            if (parts.length == 2) votes.put(dec(parts[0]), dec(parts[1]));
-        }
-    }
+    static { initializeFromDisk(); }
 
     private HumanChainWeb() {}
 
@@ -93,6 +89,7 @@ public final class HumanChainWeb {
         String message = "";
         String responseCookie = cookieName(service);
         String responseSid = cookie(exchange, "hc_wallet");
+        boolean clearSessionCookies = false;
         try {
             Map<String, String> form = readForm(exchange);
             String action = form.getOrDefault("action", "");
@@ -175,10 +172,23 @@ public final class HumanChainWeb {
                     case "revoke" -> { boolean ok = wallet(sid).revokeOn(REVOCATIONS); if(ok)saveLines("revocations", REVOCATIONS.getRevokedCommitments()); message = ok ? "Credential revoked. Applications now reject it." : "Revocation failed: wallet proof did not match."; }
                     case "mine" -> { var block = CHAIN.mineBlock(); message = "Pending commitments mined in block " + block.getIndex() + "."; }
                     case "reset" -> {
-                        posts.clear(); votes.clear(); wallets.values().forEach(UserWallet::destroy); wallets.clear(); sessions.clear();
-                        try (var files = Files.list(Path.of(DATA_DIR))) { files.forEach(path -> { try { Files.deleteIfExists(path); } catch (IOException ignored) { } }); }
-                        catch (IOException ignored) { }
-                        message = "Local data files cleared. Restart the services to rebuild an empty registry and issuer.";
+                        String origin = exchange.getRequestHeaders().getFirst("Origin");
+                        int expectedPort = switch (service) { case "issuer" -> 8081; case "registry" -> 8082; case "forum" -> 8083; case "voting" -> 8084; default -> 8080; };
+                        if (!("http://127.0.0.1:" + expectedPort).equals(origin))
+                            throw new IllegalArgumentException("Reset is accepted only from the matching local HumanChain page.");
+                        if (!wallets.containsKey(cookie(exchange, "hc_wallet")))
+                            throw new IllegalArgumentException("Unlock a wallet before resetting local HumanChain data.");
+                        if (!"yes".equals(form.get("confirmReset")))
+                            throw new IllegalArgumentException("Select the confirmation box before resetting local data.");
+                        try (var files = Files.list(Path.of(DATA_DIR))) {
+                            files.forEach(path -> { try { Files.deleteIfExists(path); } catch (IOException e) { throw new java.io.UncheckedIOException(e); } });
+                        } catch (IOException | java.io.UncheckedIOException e) {
+                            throw new IllegalStateException("Could not clear local data files.", e);
+                        }
+                        initializeFreshState();
+                        clearSessionCookies = true;
+                        responseSid = "";
+                        message = "Local data and in-memory state have been reset. Create a new wallet to continue.";
                     }
                     case "proof" -> {
                         String commitment = require(form, "commitment");
@@ -194,24 +204,47 @@ public final class HumanChainWeb {
         } catch (Exception e) {
             message = e.getMessage() == null ? "Request could not be completed." : e.getMessage();
         }
-        respond(exchange, page(service, message, cookieName(service), responseSid), responseCookie, responseSid);
+        if (clearSessionCookies) {
+            for (String name : List.of("hc_wallet", "hc_forum", "hc_voting"))
+                exchange.getResponseHeaders().add("Set-Cookie", name + "=; Max-Age=0; Path=/; HttpOnly; SameSite=Strict");
+        }
+        String requestedApp = queryParam(exchange.getRequestURI().getRawQuery(), "app");
+        respond(exchange, page(service, message, cookieName(service), responseSid, requestedApp), responseCookie, responseSid);
     }
 
-    private static String page(String service, String message, String cookieName, String sid) {
+    private static String page(String service, String message, String cookieName, String sid, String requestedApp) {
         String title = switch (service) { case "wallet" -> "HumanChain Wallet"; case "issuer" -> "Credential Issuer"; case "registry" -> "Registry Explorer"; case "forum" -> "Human Forum"; default -> "One Person, One Vote"; };
         StringBuilder body = new StringBuilder();
         body.append("<nav><a href='http://127.0.0.1:8080'>Wallet</a><a href='http://127.0.0.1:8081'>Issuer</a><a href='http://127.0.0.1:8082'>Registry</a><a href='http://127.0.0.1:8083'>Forum</a><a href='http://127.0.0.1:8084'>Voting</a></nav>");
         if (!message.isBlank()) body.append("<aside>").append(escape(message)).append("</aside>");
         switch (service) {
-            case "wallet" -> body.append("<section><h2>Your encrypted wallet</h2><form method=post><input type=hidden name=action value=create><label>Create wallet password</label><input name=password type=password minlength=8 required><button>Create wallet</button></form><p>The encrypted wallet file is stored locally. Keep the wallet cookie value to reopen the same wallet after restart.</p><form method=post><input type=hidden name=action value=unlock><label>Wallet file ID</label><input name=walletId placeholder='Wallet cookie value'><label>Password</label><input name=password type=password required><button>Unlock wallet</button></form><form method=post><input type=hidden name=action value=issue><label>Fictional document</label><select name=document><option>PT-SIM-0001</option><option>PT-SIM-0002</option><option>PT-SIM-0003</option><option>PT-SIM-0004</option></select><button>Request credential</button></form><form method=post><input type=hidden name=action value=register-chain><button>Register on HumanChain</button></form><form method=post><input type=hidden name=action value=revoke><button class=danger>Revoke my credential</button></form></section><section><h2>Consent before sharing</h2><p>The app will receive your public commitment and membership proof. Your wallet signs only after you click.</p><form method=post><input type=hidden name=action value=consent><input type=hidden name=app value=forum><button>Continue to Forum</button></form><form method=post><input type=hidden name=action value=consent><input type=hidden name=app value=voting><button>Continue to Voting</button></form></section>");
+            case "wallet" -> body.append("<section><h2>Your encrypted wallet</h2><form method=post><input type=hidden name=action value=create><label>Create wallet password</label><input name=password type=password minlength=8 required><button>Create wallet</button></form><p>The encrypted wallet file is stored locally. Keep the wallet cookie value to reopen the same wallet after restart.</p><form method=post><input type=hidden name=action value=unlock><label>Wallet file ID</label><input name=walletId placeholder='Wallet cookie value'><label>Password</label><input name=password type=password required><button>Unlock wallet</button></form><form method=post><input type=hidden name=action value=issue><label>Fictional document</label><select name=document><option>PT-SIM-0001</option><option>PT-SIM-0002</option><option>PT-SIM-0003</option><option>PT-SIM-0004</option></select><button>Request credential</button></form><form method=post><input type=hidden name=action value=register-chain><button>Register on HumanChain</button></form><form method=post><input type=hidden name=action value=revoke><button class=danger>Revoke my credential</button></form></section><section><h2>Consent before sharing</h2><p>The app will receive your public commitment and membership proof. Your wallet signs only after you click.</p><a class=buttonlink href='/?app=forum'>Review Forum sign-in</a> <a class=buttonlink href='/?app=voting'>Review Voting sign-in</a></section>");
             case "issuer" -> body.append("<section><h2>Fictional document issuer</h2><p>Choose a fictional document from the wallet to request a blind signature. The issuer validates expiry and prevents a second request.</p><p>Registered issuance records: ").append(ISSUER.issuedCount()).append("</p><h3>What the issuer sees</h3><article>").append(escape(issuerView)).append("</article><p>The public commitment is never sent to this service.</p><h3>Protocol steps</h3><ol><li>Wallet blinds the credential message.</li><li>Issuer validates the fictional document and signs the blinded value.</li><li>Wallet removes the blinding factor.</li><li>Wallet verifies the resulting signature.</li></ol></section>");
-            case "registry" -> { body.append("<section><h2>Public registry</h2><p>Height: ").append(CHAIN.height()).append(" · Humans: ").append(CHAIN.totalCommitments()).append(" · Pending: ").append(CHAIN.pendingCount()).append("</p><p>Integrity: ").append(escape(CHAIN.validate().reason())).append("</p><form method=post><input type=hidden name=action value=mine><button>Mine pending registrations</button></form><form method=post><input name=commitment placeholder='Commitment for inclusion proof'><button formaction='/proof'>Verify inclusion proof</button></form><h3>Blocks</h3>"); for (var b:CHAIN.getBlocks()) body.append("<article>Block #").append(b.getIndex()).append(" · ").append(b.getCommitmentCount()).append(" commitments · root ").append(b.getMerkleRoot()).append("</article>"); body.append("</section><section><h2>Security demonstrations</h2><form method=post><button formaction='/attacks'>Run attack lab</button></form></section>"); }
-            case "forum" -> { body.append("<section><h2>Human forum</h2><form method=post><input type=hidden name=action value=consent><input type=hidden name=app value=forum><button>Sign in with HumanChain</button></form><form method=post><input type=hidden name=action value=post><textarea name=text placeholder='Write a post' required></textarea><button>Publish</button></form><h3>Recent posts</h3>"); posts.forEach(p -> body.append("<article>").append(escape(p)).append("</article>")); body.append("</section>"); }
-            default -> { body.append("<section><h2>Community poll</h2><form method=post><input type=hidden name=action value=consent><input type=hidden name=app value=voting><button>Sign in with HumanChain</button></form><form method=post><input type=hidden name=action value=vote><label>Your choice</label><select name=choice><option>Option A</option><option>Option B</option></select><button>Cast one vote</button></form><p>Votes recorded: ").append(votes.size()).append("</p></section>"); }
+            case "registry" -> {
+                var audit = validateStoredChain();
+                body.append("<section><h2>Public registry</h2><p>Height: ").append(CHAIN.height()).append(" | Humans: ").append(CHAIN.totalCommitments()).append(" | Pending: ").append(CHAIN.pendingCount()).append("</p><p>Integrity: ");
+                if (audit.valid()) body.append("VALID - ").append(escape(audit.reason()));
+                else body.append("<strong class=invalid>INVALID at block ").append(audit.invalidBlockIndex()).append(": ").append(escape(audit.reason())).append("</strong>");
+                body.append("</p><form method=post><input type=hidden name=action value=mine><button>Mine pending registrations</button></form><form method=post><input name=commitment placeholder='Commitment for inclusion proof'><button formaction='/proof'>Verify inclusion proof</button></form><h3>Blocks</h3>");
+                for (Block block : CHAIN.getBlocks()) body.append("<article class='").append(!audit.valid() && block.getIndex() == audit.invalidBlockIndex() ? "invalid" : "").append("'>Block #").append(block.getIndex()).append(" | ").append(block.getCommitmentCount()).append(" commitments | root ").append(block.getMerkleRoot()).append("</article>");
+                body.append("</section><section><h2>Security demonstrations</h2><form method=post><button formaction='/attacks'>Run attack lab</button></form></section>");
+            }
+            case "forum" -> { body.append("<section><h2>Human forum</h2><p>Session: ").append(sessions.get(sid + ":forum") == null ? "Not signed in" : "Signed in as Human " + shortId(sessions.get(sid + ":forum"))).append("</p><a class=buttonlink href='http://127.0.0.1:8080/?app=forum'>Sign in with HumanChain</a><form method=post><input type=hidden name=action value=post><textarea name=text placeholder='Write a post' required></textarea><button>Publish</button></form><h3>Recent posts</h3>"); posts.forEach(p -> body.append("<article>").append(escape(p)).append("</article>")); body.append("</section>"); }
+            default -> { body.append("<section><h2>Community poll</h2><p>Session: ").append(sessions.get(sid + ":voting") == null ? "Not signed in" : "Signed in as Human " + shortId(sessions.get(sid + ":voting"))).append("</p><h3>Which security topic should the next workshop cover?</h3><a class=buttonlink href='http://127.0.0.1:8080/?app=voting'>Sign in with HumanChain</a><form method=post><input type=hidden name=action value=vote><label>Your choice</label><select name=choice><option value='Option A'>Hardware security</option><option value='Option B'>Zero-knowledge proofs</option></select><button>Cast one vote</button></form><h3>Results</h3><p>Option A: ").append(votes.values().stream().filter("Option A"::equals).count()).append(" votes</p><p>Option B: ").append(votes.values().stream().filter("Option B"::equals).count()).append(" votes</p><p>Total votes: ").append(votes.size()).append("</p></section>"); }
+        }
+        if (service.equals("wallet") && ("forum".equals(requestedApp) || "voting".equals(requestedApp))) {
+            UserWallet consentWallet = wallets.get(sid);
+            body.append("<section><h2>Review sign-in request</h2><p>Destination application: <strong>").append(escape(requestedApp)).append("</strong></p>");
+            if (consentWallet == null) {
+                body.append("<p>Unlock your wallet above before approving this request.</p>");
+            } else {
+                body.append("<p>After you approve, this application receives:</p><ul><li>Public commitment: <code>").append(escape(consentWallet.getCommitment())).append("</code></li><li>Merkle membership proof for that commitment</li><li>Application-specific nullifier</li><li>Application-specific authentication public key</li><li>Identity public key, revocation hash, one-use nonce, and ownership signature</li></ul><p>Your wallet secret and private keys are not included. The wallet will sign only after you click.</p><form method=post><input type=hidden name=action value=consent><input type=hidden name=app value='").append(escape(requestedApp)).append("'><button>Approve and sign in</button></form>");
+            }
+            body.append("</section>");
         }
         if (service.equals("registry")) body.append("<section><h2>Protocol trace</h2>").append(trace.stream().skip(Math.max(0, trace.size()-12)).map(t -> "<article>"+escape(t)+"</article>").reduce("",String::concat)).append("</section>");
-        body.append("<form method=post><input type=hidden name=action value=reset><button class=danger>Reset local data</button></form>");
-        return "<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content='width=device-width'><title>"+title+"</title><style>body{margin:0;background:#f2f5f8;color:#14212b;font:16px system-ui}header{background:#102a43;color:white;padding:28px max(24px,calc((100% - 980px)/2))}main{max-width:980px;margin:24px auto;padding:0 16px}nav{display:flex;gap:18px;flex-wrap:wrap;background:#173f5f;padding:14px max(24px,calc((100% - 980px)/2))}a{color:white}section,aside{background:white;border:1px solid #d5dee7;border-radius:12px;padding:22px;margin:16px 0;box-shadow:0 4px 16px #132f4c0c}aside{border-left:5px solid #167d6b}form{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:14px 0}input,select,textarea{padding:10px;border:1px solid #9aabba;border-radius:6px}textarea{width:60%;height:70px}button{background:#087e76;color:white;border:0;border-radius:7px;padding:11px 16px;cursor:pointer}.danger{background:#9c3440}article{padding:10px;border-bottom:1px solid #e5ebf0}</style><header><h1>"+title+"</h1><p>Privacy-preserving proof of personhood · Local demonstration</p></header><main>"+body+"</main></html>";
+        body.append("<form method=post><input type=hidden name=action value=reset><label><input type=checkbox name=confirmReset value=yes required> I understand this clears all local HumanChain data</label><button class=danger>Reset local data</button></form>");
+        return "<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content='width=device-width'><title>"+title+"</title><style>body{margin:0;background:#f2f5f8;color:#14212b;font:16px system-ui}header{background:#102a43;color:white;padding:28px max(24px,calc((100% - 980px)/2))}main{max-width:980px;margin:24px auto;padding:0 16px}nav{display:flex;gap:18px;flex-wrap:wrap;background:#173f5f;padding:14px max(24px,calc((100% - 980px)/2))}nav a{color:white}.buttonlink{display:inline-block;background:#087e76;color:white;border-radius:7px;padding:11px 16px;text-decoration:none}section,aside{background:white;border:1px solid #d5dee7;border-radius:12px;padding:22px;margin:16px 0;box-shadow:0 4px 16px #132f4c0c}aside{border-left:5px solid #167d6b;white-space:pre-line}form{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:14px 0}input,select,textarea{padding:10px;border:1px solid #9aabba;border-radius:6px}textarea{width:60%;height:70px}button{background:#087e76;color:white;border:0;border-radius:7px;padding:11px 16px;cursor:pointer}.danger{background:#9c3440}.invalid{color:#a5162b;background:#fff0f1;border-left:4px solid #a5162b}article{padding:10px;border-bottom:1px solid #e5ebf0}</style><header><h1>"+title+"</h1><p>Privacy-preserving proof of personhood · Local demonstration</p></header><main>"+body+"</main></html>";
     }
 
     private static UserWallet wallet(String sid) { UserWallet w = wallets.get(sid); if (w == null) throw new IllegalArgumentException("Create or unlock the wallet first."); return w; }
@@ -219,11 +252,54 @@ public final class HumanChainWeb {
     private static HumanChainApp throwBadApp() { throw new IllegalArgumentException("Unknown application."); }
     private static String require(Map<String,String> m,String k) { String v=m.get(k); if(v==null||v.isBlank())throw new IllegalArgumentException("Please provide "+k+"."); return v; }
     private static String cookie(HttpExchange e,String name) { String h=e.getRequestHeaders().getFirst("Cookie"); if(h==null)return ""; for(String item:h.split(";")){String[] p=item.trim().split("=",2);if(p.length==2&&p[0].equals(name))return p[1];}return ""; }
+    private static String queryParam(String query, String wanted) {
+        if (query == null || query.isBlank()) return "";
+        for (String pair : query.split("&")) {
+            String[] parts = pair.split("=", 2);
+            if (parts.length == 2 && URLDecoder.decode(parts[0], StandardCharsets.UTF_8).equals(wanted))
+                return URLDecoder.decode(parts[1], StandardCharsets.UTF_8);
+        }
+        return "";
+    }
     private static String sid(HttpExchange e,String service) { return cookie(e,"hc_"+service); }
     private static String cookieName(String service) { return "hc_"+service; }
     private static Map<String,String> readForm(HttpExchange e) throws IOException { Map<String,String> out=new HashMap<>(); if(!e.getRequestMethod().equalsIgnoreCase("POST"))return out; String s=new String(e.getRequestBody().readAllBytes(),StandardCharsets.UTF_8); for(String pair:s.split("&")){String[] p=pair.split("=",2);if(p.length==2)out.put(URLDecoder.decode(p[0],StandardCharsets.UTF_8),URLDecoder.decode(p[1],StandardCharsets.UTF_8));}return out; }
     private static void respond(HttpExchange e,String html,String cookieName,String sid) throws IOException { byte[] data=html.getBytes(StandardCharsets.UTF_8); e.getResponseHeaders().set("Content-Type","text/html; charset=utf-8"); e.getResponseHeaders().set("X-Content-Type-Options","nosniff"); e.getResponseHeaders().set("Content-Security-Policy","default-src 'self'; style-src 'unsafe-inline'"); if(sid!=null&&!sid.isBlank())e.getResponseHeaders().add("Set-Cookie",cookieName+"="+sid+"; HttpOnly; SameSite=Strict; Path=/"); e.sendResponseHeaders(200,data.length); try(var os=e.getResponseBody()){os.write(data);} }
     private static void record(String value) { trace.add(value); }
+    private static void initializeFromDisk() {
+        DOCUMENTS = DocumentRegistry.createSampleRegistry();
+        ISSUER_KEYS = loadIssuerKeys();
+        ISSUER = loadIssuer();
+        CHAIN = loadChain();
+        REVOCATIONS = new RevocationRegistry();
+        FORUM = new HumanChainApp("forum", CHAIN, java.time.Clock.systemUTC(), 60_000, REVOCATIONS);
+        VOTING = new HumanChainApp("voting", CHAIN, java.time.Clock.systemUTC(), 60_000, REVOCATIONS);
+        loadLines("forum.accounts").forEach(line -> restoreAccount(FORUM, line));
+        loadLines("voting.accounts").forEach(line -> restoreAccount(VOTING, line));
+        loadLines("revocations").forEach(REVOCATIONS::restoreRevokedCommitment);
+        posts.clear(); posts.addAll(loadLines("forum.posts"));
+        votes.clear();
+        for (String line : loadLines("votes")) {
+            String[] parts = line.split("\\|", 2);
+            if (parts.length == 2) votes.put(dec(parts[0]), dec(parts[1]));
+        }
+    }
+    private static void initializeFreshState() {
+        DOCUMENTS = DocumentRegistry.createSampleRegistry();
+        ISSUER_KEYS = RsaBlindSignature.generateKeyPair();
+        saveIssuerKeys();
+        ISSUER = new CredentialIssuer(DOCUMENTS, ISSUER_KEYS, java.time.Clock.systemUTC());
+        CHAIN = new Blockchain(1, ISSUER_KEYS.publicKey());
+        REVOCATIONS = new RevocationRegistry();
+        FORUM = new HumanChainApp("forum", CHAIN, java.time.Clock.systemUTC(), 60_000, REVOCATIONS);
+        VOTING = new HumanChainApp("voting", CHAIN, java.time.Clock.systemUTC(), 60_000, REVOCATIONS);
+        saveChain();
+        issuerView = "No credential request yet.";
+        trace.clear();
+        posts.clear(); votes.clear();
+        wallets.values().forEach(UserWallet::destroy);
+        wallets.clear(); sessions.clear();
+    }
     private static RsaBlindSignature.RsaKeyPair loadIssuerKeys() {
         try {
             Files.createDirectories(Path.of(DATA_DIR));
@@ -240,24 +316,139 @@ public final class HumanChainWeb {
             return pair;
         } catch (IOException e) { throw new IllegalStateException("Cannot load the local issuer key.", e); }
     }
+    private static void saveIssuerKeys() {
+        try {
+            Files.createDirectories(Path.of(DATA_DIR));
+            Files.writeString(Path.of(DATA_DIR, "issuer-key"), ISSUER_KEYS.publicKey().modulus()+"|"
+                    +ISSUER_KEYS.publicKey().publicExponent()+"|"+ISSUER_KEYS.privateKey().privateExponent(), StandardCharsets.UTF_8);
+        } catch (IOException e) { throw new IllegalStateException("Cannot persist the local issuer key.", e); }
+    }
     private static CredentialIssuer loadIssuer() {
         return new CredentialIssuer(DOCUMENTS, ISSUER_KEYS, java.time.Clock.systemUTC(), new java.util.HashSet<>(loadLines("issued-documents")));
     }
     private static Blockchain loadChain() {
+        Path snapshot = Path.of(DATA_DIR, "chain.snapshot");
+        if (!Files.exists(snapshot) && Files.exists(Path.of(DATA_DIR, "chain.format")))
+            throw new IllegalStateException("The persisted chain snapshot is missing. Restore the data directory or reset local data.");
+        if (Files.exists(snapshot)) {
+            try {
+                byte[] serialized = Files.readAllBytes(snapshot);
+                try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(serialized))) {
+                    if (!"HUMANCHAIN-CHAIN-V1".equals(in.readUTF())) throw new IOException("Invalid chain snapshot header.");
+                    int difficulty = in.readInt();
+                    if (difficulty < 0 || difficulty > 6) throw new IOException("Invalid proof-of-work difficulty in chain snapshot.");
+                    int blockCount = in.readInt();
+                    if (blockCount < 1 || blockCount > 100_000) throw new IOException("Invalid block count in chain snapshot.");
+                    List<Block> blocks = new ArrayList<>();
+                    for (int i = 0; i < blockCount; i++) {
+                        int index = in.readInt(); long timestamp = in.readLong(); String previousHash = in.readUTF(); long nonce = in.readLong();
+                        int entryCount = in.readInt();
+                        if (entryCount < 0 || entryCount > 1_000_000) throw new IOException("Invalid commitment count in block snapshot.");
+                        List<com.humanchain.chain.CommitmentEntry> entries = new ArrayList<>();
+                        for (int j = 0; j < entryCount; j++) {
+                            String commitment = in.readUTF(); int signatureCount = in.readInt();
+                            if (signatureCount < 0 || signatureCount > 100) throw new IOException("Invalid issuer signature count.");
+                            List<SignedCredential> signatures = new ArrayList<>();
+                            for (int k = 0; k < signatureCount; k++) signatures.add(new SignedCredential(in.readUTF(), new java.math.BigInteger(in.readUTF(), 16)));
+                            entries.add(new com.humanchain.chain.CommitmentEntry(commitment, signatures));
+                        }
+                        int storedCount = in.readInt(); String storedRoot = in.readUTF(); String storedCredentialRoot = in.readUTF(); String storedHash = in.readUTF();
+                        Block block = Block.restore(index, timestamp, previousHash, entries, nonce);
+                        if (block.getCommitmentCount() != storedCount || !block.getMerkleRoot().equals(storedRoot)
+                                || !block.getCredentialsRoot().equals(storedCredentialRoot) || !block.getHash().equals(storedHash))
+                            throw new IOException("Block " + index + " metadata does not match its stored contents.");
+                        blocks.add(block);
+                    }
+                    if (in.read() != -1) throw new IOException("Unexpected trailing data in chain snapshot.");
+                    Blockchain chain = Blockchain.restore(difficulty, ISSUER_KEYS.publicKey(), blocks);
+                    Path mirror = Path.of(DATA_DIR, "chain.entries");
+                    if (!Files.exists(mirror) || !loadLines("chain.entries").equals(chainEntryLines(chain)))
+                        throw new IOException("The chain entry audit file is missing or does not match the stored blocks.");
+                    return chain;
+                }
+            } catch (IOException | RuntimeException e) {
+                throw new IllegalStateException("The persisted HumanChain ledger is incomplete or invalid: " + e.getMessage(), e);
+            }
+        }
         Blockchain chain = new Blockchain(1, ISSUER_KEYS.publicKey());
         for (String line : loadLines("chain.entries")) {
             String[] p = line.split("\\|", 2);
-            if (p.length != 2) continue;
+            if (p.length != 2) throw new IllegalStateException("Malformed legacy chain entry.");
             String commitment = dec(p[0]);
             chain.registerCommitment(commitment, new SignedCredential(commitment, new java.math.BigInteger(p[1], 16)));
         }
         if (chain.pendingCount() > 0) chain.mineBlock();
+        saveChain(chain);
         return chain;
     }
     private static void saveChain() {
-        List<String> entries = CHAIN.getBlocks().stream().flatMap(b -> b.getEntries().stream())
+        saveChain(CHAIN);
+    }
+    private static com.humanchain.chain.ValidationResult validateStoredChain() {
+        var inMemory = CHAIN.validate();
+        if (!inMemory.valid()) return inMemory;
+        List<String> expectedEntries = chainEntryLines(CHAIN);
+        List<String> storedEntries;
+        try { storedEntries = loadLines("chain.entries"); }
+        catch (RuntimeException e) { return com.humanchain.chain.ValidationResult.invalid(0, e.getMessage()); }
+        if (!expectedEntries.equals(storedEntries)) {
+            int row = 0;
+            for (Block block : CHAIN.getBlocks()) {
+                if (row + block.getEntries().size() > Math.min(expectedEntries.size(), storedEntries.size()))
+                    return com.humanchain.chain.ValidationResult.invalid(block.getIndex(), "Persisted chain entry audit file is missing or has changed entries.");
+                for (int j = 0; j < block.getEntries().size(); j++, row++) {
+                    if (row >= storedEntries.size() || !expectedEntries.get(row).equals(storedEntries.get(row)))
+                        return com.humanchain.chain.ValidationResult.invalid(block.getIndex(), "Persisted chain entry audit file is missing or has changed entries.");
+                }
+            }
+            int lastBlock = CHAIN.height() - 1;
+            return com.humanchain.chain.ValidationResult.invalid(lastBlock, "Persisted chain entry audit file contains extra or reordered entries.");
+        }
+        try {
+            Blockchain persisted = loadChain();
+            if (persisted.height() != CHAIN.height())
+                return com.humanchain.chain.ValidationResult.invalid(Math.min(persisted.height(), CHAIN.height()), "Persisted block count differs from the active ledger.");
+            for (int i = 0; i < CHAIN.height(); i++) {
+                Block live = CHAIN.getBlock(i), disk = persisted.getBlock(i);
+                if (live.getTimestamp() != disk.getTimestamp() || live.getNonce() != disk.getNonce()
+                        || !live.getPreviousHash().equals(disk.getPreviousHash()) || !live.getHash().equals(disk.getHash())
+                        || !live.getEntries().equals(disk.getEntries()))
+                    return com.humanchain.chain.ValidationResult.invalid(i, "Persisted block differs from the active ledger.");
+            }
+            return com.humanchain.chain.ValidationResult.ok();
+        } catch (RuntimeException e) {
+            java.util.regex.Matcher match = java.util.regex.Pattern.compile("(?i)block\\s+(\\d+)").matcher(String.valueOf(e.getMessage()));
+            int index = match.find() ? Integer.parseInt(match.group(1)) : 0;
+            return com.humanchain.chain.ValidationResult.invalid(index, e.getMessage());
+        }
+    }
+    private static void saveChain(Blockchain chain) {
+        try {
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+            try (DataOutputStream out = new DataOutputStream(bytes)) {
+                out.writeUTF("HUMANCHAIN-CHAIN-V1"); out.writeInt(chain.getDifficulty()); out.writeInt(chain.height());
+                for (Block block : chain.getBlocks()) {
+                    out.writeInt(block.getIndex()); out.writeLong(block.getTimestamp()); out.writeUTF(block.getPreviousHash()); out.writeLong(block.getNonce());
+                    out.writeInt(block.getEntries().size());
+                    for (var entry : block.getEntries()) {
+                        out.writeUTF(entry.commitment()); out.writeInt(entry.issuerCredentials().size());
+                        for (SignedCredential signature : entry.issuerCredentials()) { out.writeUTF(signature.payload()); out.writeUTF(signature.signatureHex()); }
+                    }
+                    out.writeInt(block.getCommitmentCount()); out.writeUTF(block.getMerkleRoot()); out.writeUTF(block.getCredentialsRoot()); out.writeUTF(block.getHash());
+                }
+            }
+            Path file = Path.of(DATA_DIR, "chain.snapshot");
+            Path temp = Path.of(DATA_DIR, "chain.snapshot.tmp");
+            Files.createDirectories(Path.of(DATA_DIR)); Files.write(temp, bytes.toByteArray());
+            try { Files.move(temp, file, java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE); }
+            catch (java.nio.file.AtomicMoveNotSupportedException ignored) { Files.move(temp, file, java.nio.file.StandardCopyOption.REPLACE_EXISTING); }
+            saveLines("chain.entries", chainEntryLines(chain));
+            Files.writeString(Path.of(DATA_DIR, "chain.format"), "HUMANCHAIN-CHAIN-V1", StandardCharsets.UTF_8);
+        } catch (IOException e) { throw new IllegalStateException("Cannot persist the complete blockchain snapshot.", e); }
+    }
+    private static List<String> chainEntryLines(Blockchain chain) {
+        return chain.getBlocks().stream().flatMap(b -> b.getEntries().stream())
                 .map(e -> enc(e.commitment())+"|"+e.issuerCredentials().getFirst().signatureHex()).toList();
-        saveLines("chain.entries", entries);
     }
     private static void saveIssuerHistory() { saveLines("issued-documents", ISSUER.getIssuedDocumentHashes()); }
     private static void saveAccount(String service, RegistrationRequest request) {
@@ -269,9 +460,14 @@ public final class HumanChainWeb {
     }
     private static void restoreAccount(HumanChainApp app, String line) {
         String[] p = line.split("\\|", 4);
-        if (p.length != 4) return;
-        try { app.restoreAccount(dec(p[0]), dec(p[1]), java.util.Base64.getDecoder().decode(dec(p[2])), Long.parseLong(p[3])); }
-        catch (RuntimeException ignored) { }
+        if (p.length != 4) throw new IllegalStateException("Malformed persisted application account.");
+        try {
+            String commitment = dec(p[1]);
+            if (!CHAIN.containsCommitment(commitment)) throw new IllegalStateException("Persisted account points to a missing chain commitment.");
+            app.restoreAccount(dec(p[0]), commitment, java.util.Base64.getDecoder().decode(dec(p[2])), Long.parseLong(p[3]));
+        } catch (RuntimeException invalid) {
+            throw new IllegalStateException("Persisted application account is invalid: " + invalid.getMessage(), invalid);
+        }
     }
     private static List<String> loadLines(String name) {
         try { Path file=Path.of(DATA_DIR,name); return Files.exists(file) ? Files.readAllLines(file,StandardCharsets.UTF_8) : List.of(); }
@@ -318,26 +514,35 @@ public final class HumanChainWeb {
         results.add(duplicateBlocked ? "BLOCKED · Sybil duplicate: the running app rejected a second account for the same commitment." : "PARTIAL · Sybil: one account per commitment is enforced; create an app account to exercise the live duplicate attempt.");
         results.add(replayBlocked ? "BLOCKED · replay: the running app consumed the login nonce after its first successful verification." : "PARTIAL · replay: sign in to an app to exercise a live authentication replay.");
         try {
-            Blockchain copy = new Blockchain(0);
-            copy.addCommitment("simulation-entry"); Block original = copy.mineBlock();
-            Block altered = new Block(original.getIndex(), original.getTimestamp(), "f".repeat(64), List.of("changed-entry"));
-            ChainTamperer.replaceBlockForSimulation(copy, 1, altered);
-            results.add(copy.validate().valid() ? "NOT BLOCKED · chain tampering" : "BLOCKED · chain tampering: audit reports block " + copy.validate().invalidBlockIndex() + " (" + copy.validate().reason() + ").");
-        } catch (RuntimeException failure) { results.add("PARTIAL · chain tampering: " + failure.getMessage()); }
+            Blockchain copy = CHAIN.copyForSimulation();
+            if (copy.height() < 2) {
+                results.add("PARTIAL ? chain tampering: register a human first so the chain copy has a non-genesis block to alter.");
+            } else {
+                Block original = copy.getBlock(1);
+                Block altered = Block.restore(original.getIndex(), original.getTimestamp(), "f".repeat(64),
+                        original.getEntries(), original.getNonce());
+                ChainTamperer.replaceBlockForSimulation(copy, 1, altered);
+                var audit = copy.validate();
+                results.add(audit.valid() ? "NOT BLOCKED ? chain tampering" : "BLOCKED ? chain tampering on a copy: audit reports block " + audit.invalidBlockIndex() + " (" + audit.reason() + ").");
+            }
+        } catch (RuntimeException failure) { results.add("PARTIAL ? chain tampering: " + failure.getMessage()); }
         try {
             String forgedPayload = "0".repeat(64);
             CHAIN.registerCommitment(forgedPayload, new SignedCredential(forgedPayload, java.math.BigInteger.ONE));
             results.add("NOT BLOCKED · forged credential");
         } catch (RuntimeException rejected) { results.add("BLOCKED · forged credential: " + rejected.getMessage()); }
         try {
-            DocumentRegistry docs = DocumentRegistry.createSampleRegistry(); CredentialIssuer rogue = new CredentialIssuer(docs);
-            Blockchain rogueChain = new Blockchain(0, rogue.getPublicKey()); UserWallet fake = UserWallet.generate();
-            var blinded = fake.createBlindedRequest(rogue.getPublicKey());
-            var signed = rogue.issueBlindCredential(docs.findByNumber("PT-SIM-0003").orElseThrow(), blinded.blindedMessage());
-            fake.receiveBlindSignature(signed, blinded, rogue.getPublicKey()); fake.registerOn(rogueChain); rogueChain.mineBlock();
-            results.add(rogueChain.containsCommitment(fake.getCommitment()) ? "NOT BLOCKED · malicious issuer: a single trusted issuer can mint credentials." : "BLOCKED · malicious issuer");
+            Blockchain issuerAttackCopy = CHAIN.copyForSimulation();
+            UserWallet fake = UserWallet.generate();
+            var blinded = fake.createBlindedRequest(ISSUER.getPublicKey());
+            var signedBlind = ISSUER.simulateMaliciousBlindIssuance(blinded.blindedMessage());
+            fake.receiveBlindSignature(signedBlind, blinded, ISSUER.getPublicKey());
+            fake.registerOn(issuerAttackCopy); issuerAttackCopy.mineBlock();
+            results.add(issuerAttackCopy.containsCommitment(fake.getCommitment())
+                    ? "NOT BLOCKED ? malicious trusted issuer: a compromised issuer key can approve a bot on a copy of the running ledger."
+                    : "BLOCKED ? malicious issuer");
             fake.destroy();
-        } catch (RuntimeException failure) { results.add("PARTIAL · malicious issuer: " + failure.getMessage()); }
+        } catch (RuntimeException failure) { results.add("PARTIAL ? malicious issuer: " + failure.getMessage()); }
         record("Live attack lab completed against the running application plus an isolated tampering copy.");
         return String.join("\n", results);
     }
