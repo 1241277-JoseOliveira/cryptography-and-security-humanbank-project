@@ -46,11 +46,20 @@ public class CredentialIssuer {
             DocumentRegistry documentRegistry,
             RsaBlindSignature.RsaKeyPair keyPair,
             Clock clock) {
+        this(documentRegistry, keyPair, clock, Set.of());
+    }
+
+    public CredentialIssuer(
+            DocumentRegistry documentRegistry,
+            RsaBlindSignature.RsaKeyPair keyPair,
+            Clock clock,
+            Set<String> previouslyIssuedDocumentHashes) {
         this.documentRegistry = Objects.requireNonNull(documentRegistry, "documentRegistry");
         Objects.requireNonNull(keyPair, "keyPair");
         this.publicKey = keyPair.publicKey();
         this.privateKey = keyPair.privateKey();
         this.clock = Objects.requireNonNull(clock, "clock");
+        this.issuedDocumentHashes.addAll(Objects.requireNonNull(previouslyIssuedDocumentHashes, "previouslyIssuedDocumentHashes"));
     }
 
     /**

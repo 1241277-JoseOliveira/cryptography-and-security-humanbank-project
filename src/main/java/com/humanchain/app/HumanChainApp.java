@@ -7,6 +7,8 @@ import com.humanchain.util.Hashing;
 
 import java.security.GeneralSecurityException;
 import java.security.PublicKey;
+import java.security.KeyFactory;
+import java.security.spec.X509EncodedKeySpec;
 import java.security.SecureRandom;
 import java.security.Signature;
 import java.time.Clock;
@@ -235,12 +237,35 @@ public class HumanChainApp {
         return nullifier != null && accountsByNullifier.containsKey(nullifier);
     }
 
+    /** Returns whether an authenticated account still has a non-revoked registered credential. */
+    public boolean isAccountActive(String nullifier) {
+        RegisteredAccount account = nullifier == null ? null : accountsByNullifier.get(nullifier);
+        return account != null && (revocationRegistry == null || !revocationRegistry.isRevoked(account.commitment()));
+    }
+
     public Optional<RegisteredAccount> getAccount(String nullifier) {
         return Optional.ofNullable(accountsByNullifier.get(nullifier));
     }
 
     public int accountCount() {
         return accountsByNullifier.size();
+    }
+
+    /** Restores a previously persisted application account after validating its key encoding. */
+    public void restoreAccount(String nullifier, String commitment, byte[] encodedKey, long registeredAt) {
+        try {
+            PublicKey key = KeyFactory.getInstance("Ed25519").generatePublic(new X509EncodedKeySpec(encodedKey));
+            validateEd25519PublicKey(key, "Authentication");
+            if (nullifier == null || nullifier.isBlank() || commitment == null || commitment.isBlank()
+                    || accountsByNullifier.containsKey(nullifier) || registeredCommitments.contains(commitment)) {
+                throw new IllegalArgumentException("Invalid or duplicate persisted account.");
+            }
+            RegisteredAccount account = new RegisteredAccount(nullifier, commitment, key, registeredAt);
+            accountsByNullifier.put(nullifier, account);
+            registeredCommitments.add(commitment);
+        } catch (GeneralSecurityException e) {
+            throw new IllegalArgumentException("Invalid persisted application key.", e);
+        }
     }
 
     private static boolean verifyEd25519(PublicKey publicKey, byte[] message, byte[] signature) {

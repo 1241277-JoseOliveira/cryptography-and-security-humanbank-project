@@ -56,4 +56,12 @@ public class RevocationRegistry {
     public Set<String> getRevokedCommitments() {
         return Collections.unmodifiableSet(revokedCommitments);
     }
+
+    /** Restores a commitment from the local authenticated revocation store. */
+    public void restoreRevokedCommitment(String commitment) {
+        if (commitment == null || !commitment.matches("[0-9a-f]{64}")) {
+            throw new IllegalArgumentException("Invalid persisted revocation commitment.");
+        }
+        revokedCommitments.add(commitment);
+    }
 }
