@@ -37,7 +37,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 
 /** Local, single-process web demonstration. Every listener is restricted to loopback. */
 public final class HumanChainWeb {
-    private static final String DATA_DIR = "data";
+    private static final String DATA_DIR = System.getProperty("humanchain.dataDir", "data");
     private static DocumentRegistry DOCUMENTS;
     private static RsaBlindSignature.RsaKeyPair ISSUER_KEYS;
     private static CredentialIssuer ISSUER;
@@ -60,7 +60,8 @@ public final class HumanChainWeb {
 
     public static void launch() throws IOException {
         String[] names = {"wallet", "issuer", "registry", "forum", "voting"};
-        int[] ports = {8080, 8081, 8082, 8083, 8084};
+        int basePort = basePort();
+        int[] ports = {basePort, basePort + 1, basePort + 2, basePort + 3, basePort + 4};
         for (int i = 0; i < ports.length; i++) {
             try {
                 HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", ports[i]), 0);
@@ -101,7 +102,7 @@ public final class HumanChainWeb {
             synchronized (lock) {
                 if (action.equals("consent")) {
                     String origin = exchange.getRequestHeaders().getFirst("Origin");
-                    int expectedPort = switch (service) { case "forum" -> 8083; case "voting" -> 8084; default -> 8080; };
+                    int expectedPort = basePortFor(service);
                     if (!("http://127.0.0.1:" + expectedPort).equals(origin))
                         throw new IllegalArgumentException("This consent request came from an untrusted local origin.");
                 }
@@ -173,7 +174,7 @@ public final class HumanChainWeb {
                     case "mine" -> { var block = CHAIN.mineBlock(); message = "Pending commitments mined in block " + block.getIndex() + "."; }
                     case "reset" -> {
                         String origin = exchange.getRequestHeaders().getFirst("Origin");
-                        int expectedPort = switch (service) { case "issuer" -> 8081; case "registry" -> 8082; case "forum" -> 8083; case "voting" -> 8084; default -> 8080; };
+                        int expectedPort = basePortFor(service);
                         if (!("http://127.0.0.1:" + expectedPort).equals(origin))
                             throw new IllegalArgumentException("Reset is accepted only from the matching local HumanChain page.");
                         if (!wallets.containsKey(cookie(exchange, "hc_wallet")))
@@ -215,7 +216,7 @@ public final class HumanChainWeb {
     private static String page(String service, String message, String cookieName, String sid, String requestedApp) {
         String title = switch (service) { case "wallet" -> "HumanChain Wallet"; case "issuer" -> "Credential Issuer"; case "registry" -> "Registry Explorer"; case "forum" -> "Human Forum"; default -> "One Person, One Vote"; };
         StringBuilder body = new StringBuilder();
-        body.append("<nav><a href='http://127.0.0.1:8080'>Wallet</a><a href='http://127.0.0.1:8081'>Issuer</a><a href='http://127.0.0.1:8082'>Registry</a><a href='http://127.0.0.1:8083'>Forum</a><a href='http://127.0.0.1:8084'>Voting</a></nav>");
+        body.append("<nav><a href='http://127.0.0.1:"+basePort()+"'>Wallet</a><a href='http://127.0.0.1:"+(basePort()+1)+"'>Issuer</a><a href='http://127.0.0.1:"+(basePort()+2)+"'>Registry</a><a href='http://127.0.0.1:"+(basePort()+3)+"'>Forum</a><a href='http://127.0.0.1:"+(basePort()+4)+"'>Voting</a></nav>");
         if (!message.isBlank()) body.append("<aside>").append(escape(message)).append("</aside>");
         switch (service) {
             case "wallet" -> body.append("<section><h2>Your encrypted wallet</h2><form method=post><input type=hidden name=action value=create><label>Create wallet password</label><input name=password type=password minlength=8 required><button>Create wallet</button></form><p>The encrypted wallet file is stored locally. Keep the wallet cookie value to reopen the same wallet after restart.</p><form method=post><input type=hidden name=action value=unlock><label>Wallet file ID</label><input name=walletId placeholder='Wallet cookie value'><label>Password</label><input name=password type=password required><button>Unlock wallet</button></form><form method=post><input type=hidden name=action value=issue><label>Fictional document</label><select name=document><option>PT-SIM-0001</option><option>PT-SIM-0002</option><option>PT-SIM-0003</option><option>PT-SIM-0004</option></select><button>Request credential</button></form><form method=post><input type=hidden name=action value=register-chain><button>Register on HumanChain</button></form><form method=post><input type=hidden name=action value=revoke><button class=danger>Revoke my credential</button></form></section><section><h2>Consent before sharing</h2><p>The app will receive your public commitment and membership proof. Your wallet signs only after you click.</p><a class=buttonlink href='/?app=forum'>Review Forum sign-in</a> <a class=buttonlink href='/?app=voting'>Review Voting sign-in</a></section>");
@@ -229,8 +230,8 @@ public final class HumanChainWeb {
                 for (Block block : CHAIN.getBlocks()) body.append("<article class='").append(!audit.valid() && block.getIndex() == audit.invalidBlockIndex() ? "invalid" : "").append("'>Block #").append(block.getIndex()).append(" | ").append(block.getCommitmentCount()).append(" commitments | root ").append(block.getMerkleRoot()).append("</article>");
                 body.append("</section><section><h2>Security demonstrations</h2><form method=post><button formaction='/attacks'>Run attack lab</button></form></section>");
             }
-            case "forum" -> { body.append("<section><h2>Human forum</h2><p>Session: ").append(sessions.get(sid + ":forum") == null ? "Not signed in" : "Signed in as Human " + shortId(sessions.get(sid + ":forum"))).append("</p><a class=buttonlink href='http://127.0.0.1:8080/?app=forum'>Sign in with HumanChain</a><form method=post><input type=hidden name=action value=post><textarea name=text placeholder='Write a post' required></textarea><button>Publish</button></form><h3>Recent posts</h3>"); posts.forEach(p -> body.append("<article>").append(escape(p)).append("</article>")); body.append("</section>"); }
-            default -> { body.append("<section><h2>Community poll</h2><p>Session: ").append(sessions.get(sid + ":voting") == null ? "Not signed in" : "Signed in as Human " + shortId(sessions.get(sid + ":voting"))).append("</p><h3>Which security topic should the next workshop cover?</h3><a class=buttonlink href='http://127.0.0.1:8080/?app=voting'>Sign in with HumanChain</a><form method=post><input type=hidden name=action value=vote><label>Your choice</label><select name=choice><option value='Option A'>Hardware security</option><option value='Option B'>Zero-knowledge proofs</option></select><button>Cast one vote</button></form><h3>Results</h3><p>Option A: ").append(votes.values().stream().filter("Option A"::equals).count()).append(" votes</p><p>Option B: ").append(votes.values().stream().filter("Option B"::equals).count()).append(" votes</p><p>Total votes: ").append(votes.size()).append("</p></section>"); }
+            case "forum" -> { body.append("<section><h2>Human forum</h2><p>Session: ").append(sessions.get(sid + ":forum") == null ? "Not signed in" : "Signed in as Human " + shortId(sessions.get(sid + ":forum"))).append("</p><a class=buttonlink href='http://127.0.0.1:"+basePort()+"/?app=forum'>Sign in with HumanChain</a><form method=post><input type=hidden name=action value=post><textarea name=text placeholder='Write a post' required></textarea><button>Publish</button></form><h3>Recent posts</h3>"); posts.forEach(p -> body.append("<article>").append(escape(p)).append("</article>")); body.append("</section>"); }
+            default -> { body.append("<section><h2>Community poll</h2><p>Session: ").append(sessions.get(sid + ":voting") == null ? "Not signed in" : "Signed in as Human " + shortId(sessions.get(sid + ":voting"))).append("</p><h3>Which security topic should the next workshop cover?</h3><a class=buttonlink href='http://127.0.0.1:"+basePort()+"/?app=voting'>Sign in with HumanChain</a><form method=post><input type=hidden name=action value=vote><label>Your choice</label><select name=choice><option value='Option A'>Hardware security</option><option value='Option B'>Zero-knowledge proofs</option></select><button>Cast one vote</button></form><h3>Results</h3><p>Hardware security: ").append(votes.values().stream().filter("Option A"::equals).count()).append(" votes</p><p>Zero-knowledge proofs: ").append(votes.values().stream().filter("Option B"::equals).count()).append(" votes</p><p>Total votes: ").append(votes.size()).append("</p></section>"); }
         }
         if (service.equals("wallet") && ("forum".equals(requestedApp) || "voting".equals(requestedApp))) {
             UserWallet consentWallet = wallets.get(sid);
@@ -249,6 +250,10 @@ public final class HumanChainWeb {
 
     private static UserWallet wallet(String sid) { UserWallet w = wallets.get(sid); if (w == null) throw new IllegalArgumentException("Create or unlock the wallet first."); return w; }
     private static HumanChainApp app(String id) { return "forum".equals(id) ? FORUM : "voting".equals(id) ? VOTING : throwBadApp(); }
+    private static int basePort() { return Integer.getInteger("humanchain.portBase", 8080); }
+    private static int basePortFor(String service) {
+        return basePort() + switch (service) { case "issuer" -> 1; case "registry" -> 2; case "forum" -> 3; case "voting" -> 4; default -> 0; };
+    }
     private static HumanChainApp throwBadApp() { throw new IllegalArgumentException("Unknown application."); }
     private static String require(Map<String,String> m,String k) { String v=m.get(k); if(v==null||v.isBlank())throw new IllegalArgumentException("Please provide "+k+"."); return v; }
     private static String cookie(HttpExchange e,String name) { String h=e.getRequestHeaders().getFirst("Cookie"); if(h==null)return ""; for(String item:h.split(";")){String[] p=item.trim().split("=",2);if(p.length==2&&p[0].equals(name))return p[1];}return ""; }
@@ -267,6 +272,18 @@ public final class HumanChainWeb {
     private static void respond(HttpExchange e,String html,String cookieName,String sid) throws IOException { byte[] data=html.getBytes(StandardCharsets.UTF_8); e.getResponseHeaders().set("Content-Type","text/html; charset=utf-8"); e.getResponseHeaders().set("X-Content-Type-Options","nosniff"); e.getResponseHeaders().set("Content-Security-Policy","default-src 'self'; style-src 'unsafe-inline'"); if(sid!=null&&!sid.isBlank())e.getResponseHeaders().add("Set-Cookie",cookieName+"="+sid+"; HttpOnly; SameSite=Strict; Path=/"); e.sendResponseHeaders(200,data.length); try(var os=e.getResponseBody()){os.write(data);} }
     private static void record(String value) { trace.add(value); }
     private static void initializeFromDisk() {
+        Path data = Path.of(DATA_DIR);
+        Path snapshot = data.resolve("chain.snapshot");
+        try {
+            if (!Files.exists(data) || isDirectoryEmpty(data)) {
+                initializeFreshState();
+                return;
+            }
+        } catch (IOException e) {
+            throw new IllegalStateException("Cannot inspect local HumanChain data.", e);
+        }
+        if (!Files.exists(snapshot))
+            throw new IllegalStateException("The chain snapshot is missing while other local state exists. Refusing to migrate or rebuild the ledger. Run --reset-data to start over.");
         DOCUMENTS = DocumentRegistry.createSampleRegistry();
         ISSUER_KEYS = loadIssuerKeys();
         ISSUER = loadIssuer();
@@ -283,6 +300,9 @@ public final class HumanChainWeb {
             String[] parts = line.split("\\|", 2);
             if (parts.length == 2) votes.put(dec(parts[0]), dec(parts[1]));
         }
+    }
+    private static boolean isDirectoryEmpty(Path directory) throws IOException {
+        try (var files = Files.list(directory)) { return files.findAny().isEmpty(); }
     }
     private static void initializeFreshState() {
         DOCUMENTS = DocumentRegistry.createSampleRegistry();
@@ -328,10 +348,9 @@ public final class HumanChainWeb {
     }
     private static Blockchain loadChain() {
         Path snapshot = Path.of(DATA_DIR, "chain.snapshot");
-        if (!Files.exists(snapshot) && Files.exists(Path.of(DATA_DIR, "chain.format")))
-            throw new IllegalStateException("The persisted chain snapshot is missing. Restore the data directory or reset local data.");
-        if (Files.exists(snapshot)) {
-            try {
+        if (!Files.exists(snapshot))
+            throw new IllegalStateException("The persisted chain snapshot is missing. Refusing to rebuild a partial ledger.");
+        try {
                 byte[] serialized = Files.readAllBytes(snapshot);
                 try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(serialized))) {
                     if (!"HUMANCHAIN-CHAIN-V1".equals(in.readUTF())) throw new IOException("Invalid chain snapshot header.");
@@ -366,20 +385,9 @@ public final class HumanChainWeb {
                         throw new IOException("The chain entry audit file is missing or does not match the stored blocks.");
                     return chain;
                 }
-            } catch (IOException | RuntimeException e) {
-                throw new IllegalStateException("The persisted HumanChain ledger is incomplete or invalid: " + e.getMessage(), e);
-            }
+        } catch (IOException | RuntimeException e) {
+            throw new IllegalStateException("The persisted HumanChain ledger is incomplete or invalid: " + e.getMessage(), e);
         }
-        Blockchain chain = new Blockchain(1, ISSUER_KEYS.publicKey());
-        for (String line : loadLines("chain.entries")) {
-            String[] p = line.split("\\|", 2);
-            if (p.length != 2) throw new IllegalStateException("Malformed legacy chain entry.");
-            String commitment = dec(p[0]);
-            chain.registerCommitment(commitment, new SignedCredential(commitment, new java.math.BigInteger(p[1], 16)));
-        }
-        if (chain.pendingCount() > 0) chain.mineBlock();
-        saveChain(chain);
-        return chain;
     }
     private static void saveChain() {
         saveChain(CHAIN);
@@ -490,10 +498,11 @@ public final class HumanChainWeb {
                 var spoof = new RegistrationRequest(victim.get(), proof, bot.generateNullifier("forum"),
                         bot.getOrCreateAppPublicKey("forum"), bot.getIdentityPublicKey(), bot.getRevocationHash(),
                         challenge.nonce(), new byte[64]);
-                try { FORUM.register(spoof); results.add("NOT BLOCKED · public-commitment takeover"); }
-                catch (RuntimeException rejected) { results.add("BLOCKED · public-commitment takeover: " + rejected.getMessage()); }
+                try { FORUM.register(spoof); results.add("NOT BLOCKED: public-commitment takeover"); }
+                catch (RuntimeException rejected) { results.add("BLOCKED: public-commitment takeover: " + rejected.getMessage()); }
             } finally { bot.destroy(); }
-        } else results.add("PARTIAL · public-commitment takeover: no registered human is available for this demonstration.");
+        } else results.add("PARTIAL: public-commitment takeover: no registered human is available.");
+
         boolean duplicateBlocked = false;
         boolean replayBlocked = false;
         for (Map.Entry<String, UserWallet> entry : wallets.entrySet()) {
@@ -511,39 +520,44 @@ public final class HumanChainWeb {
                 } catch (RuntimeException ignored) { }
             }
         }
-        results.add(duplicateBlocked ? "BLOCKED · Sybil duplicate: the running app rejected a second account for the same commitment." : "PARTIAL · Sybil: one account per commitment is enforced; create an app account to exercise the live duplicate attempt.");
-        results.add(replayBlocked ? "BLOCKED · replay: the running app consumed the login nonce after its first successful verification." : "PARTIAL · replay: sign in to an app to exercise a live authentication replay.");
+        results.add(duplicateBlocked ? "BLOCKED: Sybil duplicate account" : "PARTIAL: Sybil duplicate attempt needs a loaded, signed-in wallet.");
+        results.add(replayBlocked ? "BLOCKED: replayed login challenge" : "PARTIAL: replay attempt needs a loaded, signed-in wallet.");
+
         try {
             Blockchain copy = CHAIN.copyForSimulation();
             if (copy.height() < 2) {
-                results.add("PARTIAL ? chain tampering: register a human first so the chain copy has a non-genesis block to alter.");
+                results.add("PARTIAL: chain tampering needs a registered block.");
             } else {
                 Block original = copy.getBlock(1);
                 Block altered = Block.restore(original.getIndex(), original.getTimestamp(), "f".repeat(64),
                         original.getEntries(), original.getNonce());
                 ChainTamperer.replaceBlockForSimulation(copy, 1, altered);
                 var audit = copy.validate();
-                results.add(audit.valid() ? "NOT BLOCKED ? chain tampering" : "BLOCKED ? chain tampering on a copy: audit reports block " + audit.invalidBlockIndex() + " (" + audit.reason() + ").");
+                results.add(audit.valid() ? "NOT BLOCKED: chain tampering" : "BLOCKED: chain tampering on a copy; audit reports block " + audit.invalidBlockIndex() + ": " + audit.reason());
             }
-        } catch (RuntimeException failure) { results.add("PARTIAL ? chain tampering: " + failure.getMessage()); }
+        } catch (RuntimeException failure) { results.add("PARTIAL: chain tampering: " + failure.getMessage()); }
+
         try {
             String forgedPayload = "0".repeat(64);
             CHAIN.registerCommitment(forgedPayload, new SignedCredential(forgedPayload, java.math.BigInteger.ONE));
-            results.add("NOT BLOCKED · forged credential");
-        } catch (RuntimeException rejected) { results.add("BLOCKED · forged credential: " + rejected.getMessage()); }
+            results.add("NOT BLOCKED: forged credential");
+        } catch (RuntimeException rejected) { results.add("BLOCKED: forged credential: " + rejected.getMessage()); }
+
         try {
             Blockchain issuerAttackCopy = CHAIN.copyForSimulation();
             UserWallet fake = UserWallet.generate();
             var blinded = fake.createBlindedRequest(ISSUER.getPublicKey());
-            var signedBlind = ISSUER.simulateMaliciousBlindIssuance(blinded.blindedMessage());
+            var signedBlind = RsaBlindSignature.blindSign(blinded.blindedMessage(), ISSUER_KEYS.privateKey());
             fake.receiveBlindSignature(signedBlind, blinded, ISSUER.getPublicKey());
-            fake.registerOn(issuerAttackCopy); issuerAttackCopy.mineBlock();
+            fake.registerOn(issuerAttackCopy);
+            issuerAttackCopy.mineBlock();
             results.add(issuerAttackCopy.containsCommitment(fake.getCommitment())
-                    ? "NOT BLOCKED ? malicious trusted issuer: a compromised issuer key can approve a bot on a copy of the running ledger."
-                    : "BLOCKED ? malicious issuer");
+                    ? "NOT BLOCKED: compromised trusted issuer key can approve a bot on a copy of the running ledger."
+                    : "BLOCKED: malicious issuer");
             fake.destroy();
-        } catch (RuntimeException failure) { results.add("PARTIAL ? malicious issuer: " + failure.getMessage()); }
-        record("Live attack lab completed against the running application plus an isolated tampering copy.");
+        } catch (RuntimeException failure) { results.add("PARTIAL: malicious issuer: " + failure.getMessage()); }
+
+        record("Attack lab completed against the running apps and isolated copies of the running ledger.");
         return String.join("\n", results);
     }
     private static String clean(String s) { return s.length()>1000?s.substring(0,1000):s; }

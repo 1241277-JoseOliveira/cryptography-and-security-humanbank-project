@@ -12,7 +12,7 @@ import java.util.Comparator;
 public class Main {
     public static void main(String[] args) throws IOException {
         if (args.length > 0 && "--reset-data".equalsIgnoreCase(args[0])) {
-            Path data = Path.of("data").toAbsolutePath().normalize();
+            Path data = Path.of(System.getProperty("humanchain.dataDir", "data")).toAbsolutePath().normalize();
             if (Files.exists(data)) {
                 try (var paths = Files.walk(data)) {
                     for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) Files.deleteIfExists(path);
